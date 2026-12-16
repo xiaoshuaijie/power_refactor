@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Power Sample · 功率计工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header><div class="wrap bar">
+    <div class="brand"><svg viewBox="0 0 38 36" width="38" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#0c695a"/><path d="M5 19H12L16 9L21 27L25 16L27 19H31" stroke="#bdffd5" fill="none" stroke-width="2.6" stroke-linejoin="round"/></svg>Power Sample</div>
+    <span class="badge" id="env">正在检查浏览器</span>
+  </div></header>
+  <main class="wrap">
+    <div class="intro"><div><h1>功率计工作台</h1><p>通过 USB 更新固件，或为 240 × 135 屏幕制作开机动画。</p></div>
+      <span class="chip">ESP32-C3 &nbsp; / &nbsp; libxr</span></div>
+    <div class="grid">
+      <section>
+        <h2>USB 固件下载</h2>
+        <p>先断开负载，关闭其他串口工具。连接时设备会复位。</p>
+        <div id="warning" hidden></div>
+        <label for="board">目标硬件</label>
+        <select id="board">
+          <option value="">请选择实物版本</option>
+          <option value="normal">普通版 · INA226</option>
+          <option value="pro">Pro 版 · INA228</option>
+          <option value="dev">开发板 · 仅供测试</option>
+        </select>
+        <label for="package">本地固件包</label>
+        <div class="pick"><button id="choose">选择 .pmfw 文件</button><span id="name">尚未选择</span></div>
+        <input hidden id="package" type="file" accept=".pmfw">
+        <p id="summary">仅接受本项目打包的固件，请核实文件来源。</p>
+        <details id="digest" hidden><summary>查看固件包 SHA-256</summary><code id="sha"></code></details>
+        <div class="actions">
+          <button id="connect" class="primary" disabled>连接并检测</button>
+          <button id="release" hidden>断开连接</button>
+          <span id="status" role="status">等待固件</span>
+        </div>
+        <div id="confirm" hidden>
+          <strong id="plan"></strong>
+          <p id="ranges"></p>
+          <label class="agree"><input type="checkbox" id="agree">我已核实板型、备份原数据并断开负载，同意覆盖上述区域。</label>
+          <button class="primary" id="flash" disabled>开始写入</button>
+        </div>
+        <progress id="progress" hidden max="100" value="0"></progress>
+        <details class="help"><summary>找不到串口或连接失败？</summary>
+          <p>请使用桌面 Chrome 或 Edge，在 HTTPS 或 localhost 下打开。检查 USB 数据线，退出串口监视器。若实物接线与原版相同，按住左键（GPIO9）复位，再松开并重新连接。手动进入下载模式后可能需要再复位一次。</p>
+        </details>
+      </section>
+      <section>
+        <h2>开机动画</h2>
+        <p>选择自己的标志，预览从左向右展开的效果。</p>
+        <div class="display"><canvas id="screen" width="240" height="135" aria-label="开机画面预览"></canvas></div>
+        <div class="row"><span class="mono">RGB565 · 1.2 s</span><button class="link" id="play">↻ 重播</button></div>
+        <div class="actions">
+          <input hidden id="logo" type="file" accept="image/png,image/jpeg">
+          <button id="upload">导入 PNG / JPG</button>
+          <button id="export" class="primary">导出 C++ 头文件</button>
+        </div>
+        <p role="status" id="logoStatus">示例标志 · 导出后需集成到显示任务并重新编译。</p>
+      </section>
+    </div>
+    <section class="log"><div class="row"><h2>操作记录</h2><button class="link" id="clear">清空</button></div>
+      <pre id="log">等待操作。文件仅在本机处理。</pre>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,49 @@
+*{box-sizing:border-box}
+:root{font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;color:#162d2b;background:#f2f5f4;--green:#096958;--line:#dbe4e1;--dim:#586e6b}
+body,h1,h2,p{margin:0}
+header{background:white;border-bottom:1px solid var(--line)}
+.wrap{max-width:1100px;width:92%;margin:auto}
+.bar,.brand,.intro,.row,.actions,.pick,.agree{display:flex;align-items:center;gap:12px}
+.bar,.intro,.row{justify-content:space-between}
+.bar{min-height:70px}
+.brand{font-size:20px;font-weight:700;letter-spacing:-.6px}
+.badge{font-size:13px;padding:4px 12px;border-radius:20px;background:#e3f6ed;color:#106450}
+.badge:before{content:"";display:inline-block;margin:0 7px 2px 0;background:currentColor;width:7px;height:7px;border-radius:50%}
+.intro{margin:36px 0 26px}
+h1{font-size:32px;letter-spacing:-.5px}
+h2{font-size:20px;margin-bottom:4px}
+p,.mono,.chip,.pick span,#status{color:var(--dim);font-size:14px}
+.mono,.chip,pre,code{font-family:Consolas,monospace}
+.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:22px}
+section{background:white;min-width:0;padding:26px 30px;border:1px solid var(--line);border-radius:18px;box-shadow:0 4px 12px #12352905}
+label{display:block;font-weight:600;font-size:14px;margin:19px 0 7px}
+button,select{font:inherit;font-weight:500;font-size:14px;background:white;color:var(--green);border:1px solid #b9ccc7;border-radius:9px;padding:9px 16px;cursor:pointer;min-height:42px}
+button:enabled:hover{background:#e0f6ed}
+.primary{background:var(--green);color:white;border-color:transparent}
+.primary:enabled:hover{background:#084b41}
+button:disabled,select:disabled{cursor:default;background:#e8eeec;color:#627572;border-color:transparent}
+select{width:100%;color:#203936}
+.pick{padding:12px;border:1px dashed #abc5c0;background:#f7fbfa;border-radius:10px;margin-bottom:9px}
+.pick button{flex-shrink:0}
+.pick span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.actions{margin:18px 0 12px;flex-wrap:wrap}
+#status{overflow-wrap:anywhere;flex:1;min-width:110px}
+details{font-size:14px;color:var(--green);margin-top:8px}
+.help{border-top:1px solid var(--line);margin-top:22px;padding-top:16px}
+summary{cursor:pointer}
+details p,code{display:block;overflow-wrap:anywhere;margin-top:8px}
+#confirm,#warning{margin-top:15px;background:#fff6e5;color:#864c12;padding:15px;border-radius:10px;font-size:14px}
+.agree{align-items:flex-start;font-weight:400;margin:10px 0}
+input,progress{accent-color:var(--green)}
+progress{width:100%}
+.display{margin-top:20px;border:8px solid #203131;border-radius:16px;background:#071517;overflow:hidden}
+canvas{display:block;width:100%;image-rendering:pixelated}
+.link{border:0;padding:4px 8px;min-height:34px}
+.row{margin-top:6px}
+.log{margin:22px 0 50px;padding-top:14px}
+.log h2{font-size:17px}
+pre{border-radius:10px;padding:15px 18px;margin:12px 0 0;background:#142928;color:#bdedda;max-height:180px;overflow:auto;font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.bad,.bad#status{color:#a8361f}
+[hidden]{display:none!important}
+@media(max-width:870px){.grid{grid-template-columns:1fr}.wrap{max-width:600px}.intro{margin:24px 0 18px}.chip{display:none}section{padding:22px}.brand{font-size:17px;gap:6px}.badge{font-size:12px;padding:4px 8px}h1{font-size:26px}}
+@media(max-width:420px){section{padding:16px}.actions button{padding:9px 10px}.brand svg{width:28px}.badge:before{display:none}}
