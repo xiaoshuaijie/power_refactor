@@ -311,8 +311,6 @@ void NetService::WakeTask() noexcept { wake_sem_.Post(); }
 
 void NetService::RunLoop()
 {
-  // Offline by default until locally enabled via RequestWifiEnable /
-  // RequestEspNowPairing.
   status_ = NetStatus{};
   uint8_t sta_mac[6] = {};
   if (esp_read_mac(sta_mac, ESP_MAC_WIFI_STA) == ESP_OK)
@@ -320,6 +318,11 @@ void NetService::RunLoop()
     json::FormatMacString(sta_mac, status_.mac);
   }
   SyncPairedPeerFromSettings();
+  const auto boot_mode = facade_.GetSettings().ActiveWifiMode();
+  if (boot_mode != WifiMode::OFF)
+  {
+    (void)ConfigureWifiAndHttp(true, boot_mode);
+  }
   PublishStatusSnapshot();
 
   while (running_.load(std::memory_order_acquire))
@@ -452,6 +455,7 @@ void NetService::HandleWifiEventMsg(const WifiEventMsg& msg)
 {
   if (msg.is_ip_event)
   {
+    if (status_.mode != WifiMode::STA) return;
     if (msg.event_id == IP_EVENT_STA_GOT_IP)
     {
       status_.connected = true;
@@ -478,6 +482,7 @@ void NetService::HandleWifiEventMsg(const WifiEventMsg& msg)
   switch (msg.event_id)
   {
     case WIFI_EVENT_AP_START:
+      if (status_.mode != WifiMode::AP) break;
       status_.ap_running = true;
       if (netif_ap_ != nullptr)
       {
@@ -520,7 +525,10 @@ void NetService::HandleWifiEventMsg(const WifiEventMsg& msg)
       break;
 
     case WIFI_EVENT_STA_DISCONNECTED:
+      if (status_.mode != WifiMode::STA) break;
       status_.connected = false;
+      status_.rssi = 0;
+      std::snprintf(status_.ip, sizeof(status_.ip), "0.0.0.0");
       if (status_.wifi_enabled && status_.mode == WifiMode::STA)
       {
         (void)esp_wifi_connect();
@@ -591,6 +599,12 @@ bool NetService::EnsureRadioStackInitialized()
 
 bool NetService::ConfigureWifiAndHttp(bool enable, WifiMode mode)
 {
+  // Discard the old interface address before the next AP start or STA DHCP event.
+  status_.connected = false;
+  status_.ap_running = false;
+  status_.sta_clients = 0U;
+  status_.rssi = 0;
+  std::snprintf(status_.ip, sizeof(status_.ip), "0.0.0.0");
   if (!enable || mode == WifiMode::OFF)
   {
     StopHttpServer();
@@ -602,14 +616,10 @@ bool NetService::ConfigureWifiAndHttp(bool enable, WifiMode mode)
     }
     status_.wifi_enabled = false;
     status_.mode = WifiMode::OFF;
-    status_.connected = false;
-    status_.ap_running = false;
     status_.http_running = false;
     status_.espnow_ready = false;
-    status_.sta_clients = 0U;
     status_.remote.pairing_active = false;
     status_.ssid[0] = '\0';
-    std::snprintf(status_.ip, sizeof(status_.ip), "0.0.0.0");
     return true;
   }
 

@@ -334,6 +334,7 @@ void TestActionsAndForget()
 void TestDeferredConfig()
 {
   Facade f;
+  f.settings.wifi_enabled = true;
   f.net.wifi_enabled = true;
   f.net.mode = WifiMode::AP;
   const auto apply = [&](const char* line, bool wifi_only)
@@ -364,10 +365,20 @@ void TestDeferredConfig()
   EXPECT_TRUE(plan.pending && !plan.enable);
   EXPECT_EQ(plan.mode, WifiMode::OFF);
   EXPECT_EQ(f.settings.wifi_mode, WifiMode::STA);
+  EXPECT_FALSE(f.settings.wifi_enabled);
+  plan = apply(R"({"enabled":true})", true);
+  EXPECT_TRUE(plan.enable && f.settings.wifi_enabled);
+  EXPECT_EQ(plan.mode, WifiMode::STA);
   plan = apply(R"({"wifi_mode":"off"})", false);
   EXPECT_TRUE(plan.pending && !plan.enable);
   EXPECT_EQ(plan.mode, WifiMode::OFF);
-  EXPECT_EQ(f.settings.wifi_mode, WifiMode::OFF);
+  EXPECT_EQ(f.settings.wifi_mode, WifiMode::STA);
+  EXPECT_EQ(f.settings.ActiveWifiMode(), WifiMode::OFF);
+  plan = apply(R"({"enabled":true,"mode":"sta"})", true);
+  EXPECT_EQ(f.settings.ActiveWifiMode(), WifiMode::STA);
+  plan = apply(R"({"enabled":false,"mode":"off"})", true);
+  EXPECT_FALSE(plan.enable || f.settings.wifi_enabled);
+  EXPECT_EQ(f.settings.wifi_mode, WifiMode::STA);
 }
 
 void TestWifiAndHttpResults()

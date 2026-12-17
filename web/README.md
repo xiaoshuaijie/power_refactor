@@ -19,6 +19,8 @@ python -m http.server 8175 --bind 127.0.0.1 --directory web/public
 
 ## 连接与协议
 
+**板上 Wi-Fi 开关**　首次启动默认关闭。从主屏短按左键一次到第 5 页 `INFO`，长按右键 1 秒切换 Wi-Fi。故障锁存时，右键长按仍用于故障确认。开关、模式和凭据变更立即保存。重启时，AP 模式恢复热点，STA 模式自动连接已保存的路由器，关闭状态保持关闭。关闭后再次开启沿用上次的 AP 或 STA 模式。首次配置路由器请先用 USB 连接，在「无线与遥控」填写 STA 名称和密码，点击「保存凭据并应用」再点「连接路由 (STA)」。负载输出始终在上电时关闭。
+
 | 方式 | 如何使用 |
 | --- | --- |
 | USB 串口 | 在桌面 Chrome / Edge 通过 HTTPS 或本机回环地址打开。关闭占用串口的监视器，连接 USB 数据线，选择「USB 串口 → 连接」并授权设备。使用 115200 8N1，增强固件可选 20 ms（最高 50 Hz），旧固件可尝试 50 ms 或更慢。详见 [Web Serial API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API)。 |

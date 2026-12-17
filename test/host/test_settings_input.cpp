@@ -41,6 +41,48 @@ class MockSettingsBackend : public ISettingsBackend
   }
 };
 
+void TestWifiReboot()
+{
+  for (const auto board : {BoardVariant::NORMAL_INA226, BoardVariant::PRO_INA228})
+  {
+    MockSettingsBackend backend;
+    SettingsStoreConfig cfg{board, "cfg_v1", 2000U};
+    SettingsStore store(backend, cfg);
+    EXPECT_FALSE(store.Load());
+    auto s = store.Get();
+    EXPECT_EQ(s.ActiveWifiMode(), WifiMode::OFF);
+    EXPECT_EQ(s.wifi_mode, WifiMode::AP);
+    const auto reboot = [&]()
+    {
+      SettingsStore restored(backend, cfg);
+      EXPECT_TRUE(restored.Load());
+      return restored.Get();
+    };
+    s.SetWifi(true, WifiMode::AP);
+    EXPECT_TRUE(store.UpdateAndScheduleSave(s, 1U));
+    EXPECT_EQ(reboot().ActiveWifiMode(), WifiMode::AP);
+    std::strcpy(s.wifi_sta_ssid, "lab");
+    s.SetWifi(true, WifiMode::STA);
+    EXPECT_TRUE(store.UpdateAndScheduleSave(s, 2U));
+    EXPECT_EQ(reboot().ActiveWifiMode(), WifiMode::STA);
+    std::strcpy(s.wifi_sta_pass, "test-only");
+    EXPECT_TRUE(store.UpdateAndScheduleSave(s, 3U));
+    EXPECT_EQ(std::strcmp(reboot().wifi_sta_pass, "test-only"), 0);
+    s.SetWifi(false, WifiMode::OFF);
+    EXPECT_TRUE(store.UpdateAndScheduleSave(s, 4U));
+    EXPECT_TRUE(store.UpdateAndScheduleSave(s, 5U));
+    EXPECT_EQ(store.WriteCount(), 4U);
+    s = reboot();
+    EXPECT_EQ(s.ActiveWifiMode(), WifiMode::OFF);
+    EXPECT_EQ(s.wifi_mode, WifiMode::STA);
+    EXPECT_EQ(std::strcmp(s.wifi_sta_ssid, "lab"), 0);
+    s.wifi_mode = WifiMode::OFF;
+    const auto legacy = SettingsStore::Canonicalize(s);
+    EXPECT_EQ(legacy.wifi_mode, WifiMode::AP);
+    EXPECT_FALSE(legacy.wifi_enabled);
+  }
+}
+
 void TestSettingsStoreValidationDefaultsAndRateLimit()
 {
   MockSettingsBackend backend;
@@ -305,6 +347,22 @@ void TestInputBuzzerStuckKeyDebounceAndGestures()
   EXPECT_EQ(h.enable_req_count, 1);  // unchanged
   ib.TickActiveLow(8100U, true, true, true);
   ib.TickActiveLow(8110U, true, true, true);
+
+  // The INFO page consumes a single local confirmation per right-key hold.
+  h.power_state = PowerState::OFF;
+  h.ui_events.clear();
+  ib.Tick(8200U, false, false, true);
+  ib.Tick(8210U, false, false, true);
+  ib.Tick(9200U, false, false, true);
+  EXPECT_EQ(h.ui_events.size(), 1U);
+  ib.Tick(9210U, false, false, true);
+  ib.Tick(11210U, false, false, true);
+  ib.Tick(11300U, false, false, false);
+  ib.Tick(11310U, false, false, false);
+  EXPECT_EQ(h.ui_events.size(), 2U);
+  EXPECT_EQ(h.ui_events.back(), UiEventType::LOCAL_CONFIRM);
+  EXPECT_EQ(h.fault_clear_count, 1);
+  EXPECT_EQ(h.enable_req_count, 1);
 }
 
 void TestNonBlockingBuzzerSequencesAndMute()
@@ -365,6 +423,7 @@ void TestNonBlockingBuzzerSequencesAndMute()
 int main()
 {
   RUN_TEST(TestSettingsStoreValidationDefaultsAndRateLimit);
+  RUN_TEST(TestWifiReboot);
   RUN_TEST(TestInputBuzzerStuckKeyDebounceAndGestures);
   RUN_TEST(TestNonBlockingBuzzerSequencesAndMute);
   return test_harness::Finish("settings_input");

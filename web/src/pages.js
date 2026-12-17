@@ -576,6 +576,7 @@ function wireless() {
         row('AP 已连客户端数','staClients')+row('HTTP 服务','httpStatus')}
       <p class="card-note" id="usb-ip" hidden></p>
       <div class="card-actions">${Object.entries(wifiModes).map(([key,label])=>device('wifi-'+key,label)).join('')}</div>
+      <p class="card-note">新版固件会记住 Wi-Fi 开关和模式。板上切到 INFO 页，长按右键 1 秒即可开关 Wi-Fi。故障锁存时右键用于故障确认。</p>
       <form id="wifi-credentials" autocomplete="off">
         <fieldset disabled>
         <legend>网络凭据</legend>

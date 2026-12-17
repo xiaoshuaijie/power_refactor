@@ -3,12 +3,32 @@
 #include <vector>
 
 #include "test_harness.hpp"
+#include "ui/boot_logo.hpp"
 #include "ui/strip_canvas.hpp"
 
 namespace
 {
 
 using namespace power_meter::ui;
+
+void TestSplashScanlines()
+{
+  using namespace MeterSplash;
+  uint8_t row[480]{};
+  uint8_t final_row[480]{};
+  unsigned changed_rows = 0;
+  for (unsigned y = 0; y < 135; ++y)
+  {
+    RenderRow(0, y, row);
+    RenderRow(DURATION_MS, y, final_row);
+    if (std::memcmp(row, final_row, sizeof(row))) ++changed_rows;
+    RenderRow(UINT32_MAX, y, row);
+    EXPECT_EQ(std::memcmp(row, final_row, sizeof(row)), 0);
+  }
+  EXPECT_TRUE(changed_rows > 60);
+  RenderRow(0, 135, row);
+  EXPECT_EQ(std::memcmp(row, final_row, sizeof(row)), 0);
+}
 
 void TestRgb565ByteOrderAndBufferSize()
 {
@@ -204,6 +224,7 @@ void TestWaveformMinMaxSpikePreservation()
 int main()
 {
   RUN_TEST(TestRgb565ByteOrderAndBufferSize);
+  RUN_TEST(TestSplashScanlines);
   RUN_TEST(TestExtremeClippingZeroOutOfBoundsUnderAsan);
   RUN_TEST(TestStripBandingConsistencyAcrossEntireFrame);
   RUN_TEST(TestWaveformMinMaxSpikePreservation);

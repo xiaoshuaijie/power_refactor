@@ -467,10 +467,15 @@ CommandResult ApplyConfig(const ParsedCommand& parsed, IAppFacade& facade,
   SettingsData s = facade.GetSettings();
   const NetStatus net = facade.GetNetStatus();
   const bool wifi_only = parsed.kind == ParsedCmdKind::WIFI_SET;
-  const bool mode_changed = parsed.has_wifi_mode && parsed.wifi_mode != s.wifi_mode;
-  const bool switch_live_mode =
-      parsed.has_wifi_mode && net.wifi_enabled && parsed.wifi_mode != net.mode;
-  if (parsed.has_wifi_mode) s.wifi_mode = parsed.wifi_mode;
+  const bool was_enabled = s.wifi_enabled;
+  const auto previous_mode = s.wifi_mode;
+  if (parsed.has_wifi_mode || parsed.has_wifi_enable)
+  {
+    const bool enable =
+        wifi_only ? parsed.wifi_enable : parsed.wifi_mode != WifiMode::OFF;
+    s.SetWifi(enable, parsed.has_wifi_mode ? parsed.wifi_mode : previous_mode);
+    request = {true, s.wifi_enabled, s.ActiveWifiMode()};
+  }
   const auto update = [](auto& dst, const auto& value, bool present)
   {
     static_assert(sizeof(dst) == sizeof(value));
@@ -489,31 +494,13 @@ CommandResult ApplyConfig(const ParsedCommand& parsed, IAppFacade& facade,
   const bool active_credentials_changed =
       net.wifi_enabled && ((net.mode == WifiMode::AP && ap_changed) ||
                            (net.mode == WifiMode::STA && sta_changed));
-  if (wifi_only && (parsed.has_wifi_enable || parsed.has_wifi_mode))
-  {
-    // As in the local UI, enabling without a stored mode defaults to AP.
-    const auto mode = s.wifi_mode == WifiMode::OFF ? WifiMode::AP : s.wifi_mode;
-    request = {true, parsed.wifi_enable, parsed.wifi_enable ? mode : WifiMode::OFF};
-  }
-  else if (mode_changed || switch_live_mode ||
-           (!wifi_only && source == CommandSource::HTTP_API &&
-            active_credentials_changed))
-  {
-    request = {true, s.wifi_mode != WifiMode::OFF, s.wifi_mode};
-  }
-  else if (active_credentials_changed)
+  if (!request.pending && active_credentials_changed)
   {
     request = {true, true, net.mode};
   }
-  if (wifi_only)
-  {
-    const bool supplied = parsed.has_wifi_mode || parsed.has_ap_ssid ||
-                          parsed.has_ap_pass || parsed.has_sta_ssid ||
-                          parsed.has_sta_pass;
-    if (!supplied || (source == CommandSource::HTTP_API && !mode_changed && !ap_changed &&
-                      !sta_changed))
-      return CommandResult::OK;
-  }
+  if (wifi_only && was_enabled == s.wifi_enabled && previous_mode == s.wifi_mode &&
+      !ap_changed && !sta_changed)
+    return CommandResult::OK;
   if (parsed.has_rotation) s.rotation = parsed.rotation;
   if (parsed.has_ovp)
   {

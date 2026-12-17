@@ -1,0 +1,135 @@
+# Power Sample · 无线开关功率计
+
+Power Sample 是一套基于 **ESP32-C3** 的功率计固件和网页工作台。板上屏幕显示电压、电流、功率和累计电量，电脑可通过 USB 或 Wi-Fi 查看波形、配置保护和校准传感器。另有两种 ESP-NOW 遥控器固件。
+
+[工作台使用手册](web/README.md) · [遥控器说明](remote/README.md) · [固件下载](https://github.com/xiaoshuaijie/power_refactor/releases) · [构建记录](https://github.com/xiaoshuaijie/power_refactor/actions/workflows/build.yml)
+
+![Power Sample Studio 离线演示中，四条波形分别显示电压、电流、功率和芯片结温](docs/images/studio-scope.png)
+
+*上图为工作台的离线演示。数据来自模拟的 6S 电池与无刷电机。*
+
+## 选择固件
+
+先核对 PCB 上的传感器型号和分流电阻。普通版和 Pro 版都使用 ESP32-C3、4 MB Flash 和 240 × 135 的 ST7789 屏幕，仅凭 USB 串口名称无法区分板型。
+
+| 目标 | 硬件或用途 | Studio 固件包 |
+| --- | --- | --- |
+| 普通版 | INA226，2 mΩ | `power-sample-normal.pmfw` |
+| Pro 版 | INA228，0.5 mΩ，支持芯片结温 | `power-sample-pro.pmfw` |
+| 便携遥控器 | 按键唤醒，空闲时深度休眠 | `power-meter-remote-portable.pmfw` |
+| 常在线急停遥控器 | 持续发送心跳，配合主机租约控制 | `power-meter-remote-estop.pmfw` |
+
+正式版本发布后，可从 [Releases](https://github.com/xiaoshuaijie/power_refactor/releases) 下载对应的 `.pmfw`。需要指定提交的固件时，在 [Build & Release](https://github.com/xiaoshuaijie/power_refactor/actions/workflows/build.yml) 中打开成功的构建，下载并解压对应的 `firmware-*` 产物。也可按下文从源码构建。
+
+## 启动工作台
+
+仓库已包含编译好的网页。克隆后在仓库根目录运行以下命令，只查看网页时无需安装 ESP-IDF。
+
+```sh
+git clone --recurse-submodules https://github.com/xiaoshuaijie/power_refactor.git
+cd power_refactor
+python -m http.server 8175 --bind 127.0.0.1 --directory web/public
+```
+
+使用桌面版 Chrome 或 Edge 打开 [本地 Studio](http://127.0.0.1:8175/)，按需选择连接方式。
+
+| 想做什么 | 操作 |
+| --- | --- |
+| 没有硬件，先看效果 | 顶栏选择「离线演示」并连接，按 `2` 查看四通道波形。演示不会读写实物。 |
+| 连接功率计 | 用 USB 数据线连接板子，关闭占用串口的监视器，选择「USB 串口 → 连接」，授权对应端口。 |
+| 导出或回放数据 | 在「波形监控」设置触发和 A/B 游标，导出 CSV、会话 JSON 或 PNG。CSV 和 JSON 可再次载入。 |
+| 用手机查看读数 | 连接板子热点或同一局域网，在手机浏览器打开 `http://<板子 IP>/`。板载页无需电脑提供服务。 |
+
+### 首次烧录与升级
+
+1. **断开负载并备份配置**，保持 USB 供电稳定。按 `6` 打开「固件与开机动画」。
+2. 选择「本地 .pmfw（DIY）」并载入对应固件包。若工作台已有在线目录，也可选择板型并拉取固件。
+3. 连接刷机串口，核对板型与写入计划后开始烧录。若自动连接失败，按住左键（BOOT / GPIO9），复位板子后再松开左键并重试。
+4. 校验完成后重新连接 USB 串口，在「运行总览」检查板型、采样和故障状态。上电后负载输出保持关闭。
+
+工作台会核对现有分区表。布局匹配时保留 NVS 中的设置和配对信息，布局不兼容时停止写入。旧项目的分区、配置和遥控协议与此固件不兼容。详情见[分区表](partitions.csv)和[刷机说明](web/README.md)。
+
+## Wi-Fi 与板上按键
+
+**首次启动默认关闭 Wi-Fi。** 从主屏短按一次左键进入第 5 页 `INFO`，长按右键 1 秒切换 Wi-Fi。查看 `[OFF]`、`[INIT]`、`[UP]` 和 IP 地址即可判断当前状态。故障锁存时，右键长按优先用于故障确认。
+
+### AP 热点直连
+
+未设置过网络时，使用板上按键开启 Wi-Fi 会启动 AP 热点。连接默认热点 `PowerMeter`，初始密码为 `12345678`，然后访问 [板载页面](http://192.168.4.1/)。建议首次使用就修改热点密码。若之前选择过 STA，可通过 USB 在「无线与遥控」中点「开启热点 (AP)」切回。
+
+### STA 连接路由器
+
+1. 用 USB 连接 Studio，按 `4` 打开「无线与遥控」。
+2. 填写「STA 路由名称」和「STA 路由密码」，点击「保存凭据并应用」，再点「连接路由 (STA)」。
+3. 等待 `INFO` 页显示 `[UP]` 和路由器分配的 IP。让电脑接入同一局域网，在 Studio 断开串口，选择「Wi-Fi HTTP」，输入该 IP 并连接。
+
+开关、AP/STA 模式和凭据变更后会保存到 NVS。**重启时，AP 恢复热点，STA 自动重连，已关闭的 Wi-Fi 继续保持关闭。** 再次用按键开启时沿用上次模式。若路由器更换或密码错误，可通过 USB 重新配网。切换网络时原有 HTTP 连接可能中断。
+
+| 按键 | 短按或按下 | 长按 1 秒 |
+| --- | --- | --- |
+| 左键 | 上一页 | 旋转屏幕 |
+| 中键 | 按下立即请求关断 | 从关闭状态请求开通。若此次按下刚触发关断，须先松手再重新长按 |
+| 右键 | 下一页 | `INFO` 页切换 Wi-Fi，波形页切换电流、功率或电压，故障锁存时执行本机确认 |
+
+**断开网页或串口不会自动关断负载。** 需要关断时按下中键，或在已连接的工作台点击「紧急关断」。清除故障后仍保持关断，重新开通需单独操作。
+
+## 从源码构建
+
+功率计使用 ESP-IDF **v5.5.2**、LibXR **v2.0.1** 和 XRobot **1.0.1**。在已激活 ESP-IDF 环境的终端中，从仓库根目录执行以下命令。网页构建和固件打包使用 Node.js 22，Windows PowerShell 可用 `npm.cmd` 代替 `npm`。
+
+```sh
+git submodule update --init --recursive
+python -m pip install xrobot==1.0.1
+python tools/setup_modules.py
+npm --prefix web ci
+```
+
+[安装脚本](tools/setup_modules.py) 按 [xrobot.lock](xrobot.lock) 检出依赖，并在 XRobot 校验全部板型之前应用 [INA228 补丁](tools/ina228-adc.patch)。补丁增加平均次数、各通道转换时间和结温采样开关。普通版也需要这一步，因为 XRobot 会检查 Pro 配置。
+
+### Pro 版 · INA228
+
+```sh
+xrobot gen -c User/Config/pro.yaml
+idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;User/Config/pro.defaults" build
+node tools/pack-firmware.mjs --build build/pro --variant pro --out dist/power-sample-pro.pmfw
+```
+
+### 普通版 · INA226
+
+```sh
+xrobot gen -c User/Config/normal.yaml
+idf.py -B build/normal -D "SDKCONFIG=build/normal/sdkconfig" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults" build
+node tools/pack-firmware.mjs --build build/normal --variant normal --out dist/power-sample-normal.pmfw
+```
+
+两种板型共用生成文件 `User/xrobot_main.hpp`，切换板型时需重新执行对应的 `xrobot gen`。在同一工作目录依次构建。打包命令默认保留已有文件，确认需要覆盖时追加 `--force`。
+
+### 测试与本地固件目录
+
+```sh
+npm --prefix web test
+npm --prefix web run build
+python tools/gen_web_assets.py --check
+node tools/assemble-pages.mjs --boards web/boards.json --images dist --version local --out web/public
+```
+
+最后一条命令用于在 Studio 中预览已打包的固件。它会替换 `web/public/firmware/` 中的旧目录内容，缺少包的板型显示为不可用。
+
+Linux 主机测试默认启用 ASan 和 UBSan。先按 [CI 工作流](.github/workflows/build.yml) 的 `host-tests` 步骤安装系统依赖并运行模块安装脚本。
+
+```sh
+cmake -S test/host -B build/host-test -DCMAKE_BUILD_TYPE=Debug
+cmake --build build/host-test -j
+ctest --test-dir build/host-test --output-on-failure
+```
+
+## 代码与文档
+
+| 路径 | 内容 |
+| --- | --- |
+| [User/](User/) · [板型配置](User/Config/) | 外设初始化、引脚与传感器参数 |
+| [main/application/](main/application/) | 计量、保护、按键、蜂鸣器与设置存储 |
+| [ui/](main/application/ui/) · [XRobot 开机图案](main/application/ui/boot_logo.hpp) | ST7789 分条渲染、屏幕交互和开机动画 |
+| [comms/](main/application/comms/) | USB JSON-line、HTTP REST、板载网页和 ESP-NOW |
+| [web/](web/README.md) · [remote/](remote/README.md) | 工作台、协议、遥控器构建与配对 |
+| [硬件与架构说明](docs/libxr-migration.md) | 引脚分配、任务职责、采样参数和验证范围 |

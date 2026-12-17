@@ -51,7 +51,8 @@ test('wallpaper clamps blur, restores preferences and resets custom images', () 
   const defaults = bg.initBg(null);
   assert.equal(bg.setBgBlur(-1).blur, 0);
   assert.equal(bg.setBgBlur(60).blur, 28);
-  assert.throws(() => bg.setBgPreset(4), RangeError);
+  assert.equal(bg.BG_PRESETS[defaults.index].path, './img/backgrounds/starlight.webp');
+  assert.throws(() => bg.setBgPreset(bg.BG_PRESETS.length), RangeError);
   bg.setBgPreset(3);
   bg.setBgEnabled(false);
   assert.equal(bg.initBg(null).index, 3);
@@ -73,5 +74,5 @@ test('navigation icons use inline SVG and wallpaper paths resolve below the depl
     assert.match(icon(id, 'nav-icon'), /^<svg class="nav-icon"/);
   }
   assert.deepEqual(bg.BG_PRESETS.map(p => p.path),
-    [1, 2, 3, 4].map(i => `./img/backgrounds/preset${i}.webp`));
+    ['./img/backgrounds/starlight.webp', ...[2, 3, 4, 1].map(i => `./img/backgrounds/preset${i}.webp`)]);
 });

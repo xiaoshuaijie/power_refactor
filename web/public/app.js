@@ -3066,10 +3066,11 @@ function subscribeAppearance(listener) {
 
 // src/bg.js
 var BG_PRESETS = [
-  { name: "\u6625\u65E5\u5C0F\u5F84", description: "\u6A31\u82B1\u6811\u4E0B\u7684\u4E0A\u5B66\u8DEF", path: "./img/backgrounds/preset1.webp" },
+  { name: "\u661F\u6D77", description: "\u661F\u7A7A\u4E0B\u7684\u7D2B\u8272\u5149\u7FFC", path: "./img/backgrounds/starlight.webp" },
   { name: "\u7A97\u8FB9\u6668\u5149", description: "\u9633\u5149\u7A7F\u8FC7\u6559\u5BA4\u7684\u767D\u8272\u7A97\u5E18", path: "./img/backgrounds/preset2.webp" },
   { name: "\u5348\u540E\u5C0F\u61A9", description: "\u6696\u8272\u8BFE\u684C\u4E0E\u5B89\u9759\u7684\u5348\u540E", path: "./img/backgrounds/preset3.webp" },
-  { name: "\u6674\u7A7A\u8FDC\u5C71", description: "\u6797\u836B\u5761\u9053\u5C3D\u5934\u7684\u84DD\u5929\u4E0E\u5C71\u666F", path: "./img/backgrounds/preset4.webp" }
+  { name: "\u6674\u7A7A\u8FDC\u5C71", description: "\u6797\u836B\u5761\u9053\u5C3D\u5934\u7684\u84DD\u5929\u4E0E\u5C71\u666F", path: "./img/backgrounds/preset4.webp" },
+  { name: "\u6625\u65E5\u5C0F\u5F84", description: "\u6A31\u82B1\u6811\u4E0B\u7684\u4E0A\u5B66\u8DEF", path: "./img/backgrounds/preset1.webp" }
 ];
 var KEY2 = "pss_bg_v1";
 var IMAGE_KEY = KEY2 + "_image";
@@ -13449,7 +13450,7 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
 }
 
 // src/splash-panel.js
-function splashHeader(data, duration = 1200) {
+function splashHeader(data, duration = 1200, xrobot = false) {
   if (data.length !== 240 * 135 || !Number.isInteger(duration) || duration < 500 || duration > 5e3) {
     throw new RangeError("\u65E0\u6548\u753B\u5E03\u6216\u65F6\u957F");
   }
@@ -13484,10 +13485,11 @@ inline constexpr void RenderRow(uint32_t ms, unsigned y, uint8_t (&out)[480])
   }
   for (unsigned x = 0; x < 240; ++x)
   {
-    uint16_t p = x * 3 * DURATION_MS <= ms * 1200 ? LOGO[240 * y + x] : 0x00a2;
+    const bool visible = ${xrobot ? "x < 14u + ms * 400u / DURATION_MS" : "x * 3 * DURATION_MS <= ms * 1200"};
+    uint16_t p = visible ? LOGO[240 * y + x] : ${xrobot ? "LOGO[0]" : "0x00a2"};
     if (y >= 120 && y < 122 && x >= 30 && x < 210)
     {
-      p = (x - 30) * DURATION_MS < ms * 180 ? 0x77f7 : 0x1a28;
+      p = (x - 30) * DURATION_MS < ms * 180 ? ${xrobot ? "0x1082 : 0xc638" : "0x77f7 : 0x1a28"};
     }
     out[2 * x] = static_cast<uint8_t>(p >> 8);
     out[2 * x + 1] = static_cast<uint8_t>(p);
@@ -13523,12 +13525,18 @@ function mountSplashPanel(root, { download: download2, notify: notify2 }) {
   const frame = screen.createImageData(240, 135);
   const pixels = new Uint16Array(240 * 135);
   const play = $3("#logo-play"), caption = $3("#caption"), file = $3("input[type=file]");
+  const logo = new Image();
+  const exportButton = $3("#logo-export");
   let image, animation, start, elapsed, duration, uploadId2 = 0;
   function render2(ms) {
     for (let i = 0; i < pixels.length; i++) {
       const x = i % 240, y = Math.floor(i / 240);
-      let p = x * 3 * duration <= ms * 1200 ? pixels[i] : 162;
-      if (y >= 120 && y < 122 && x >= 30 && x < 210) p = (x - 30) * duration < ms * 180 ? 30711 : 6696;
+      const visible = image ? x * 3 * duration <= ms * 1200 : x < 14 + Math.floor(ms * 400 / duration);
+      let p = visible ? pixels[i] : image ? 162 : pixels[0];
+      if (y >= 120 && y < 122 && x >= 30 && x < 210) {
+        const filled = (x - 30) * duration < ms * 180;
+        p = image ? filled ? 30711 : 6696 : filled ? 4226 : 50744;
+      }
       frame.data[i * 4] = (p >> 11) * 255 / 31;
       frame.data[i * 4 + 1] = (p >> 5 & 63) * 255 / 63;
       frame.data[i * 4 + 2] = (p & 31) * 255 / 31;
@@ -13554,6 +13562,8 @@ function mountSplashPanel(root, { download: download2, notify: notify2 }) {
     animation = requestAnimationFrame(tick);
   };
   function draw() {
+    exportButton.disabled = play.disabled = !image && !logo.naturalWidth;
+    if (play.disabled) return;
     for (const el of root.querySelectorAll("input[type=range]")) el.parentElement.querySelector("output").value = el.value;
     duration = elapsed = +$3("#duration").value;
     pause();
@@ -13568,18 +13578,13 @@ function mountSplashPanel(root, { download: download2, notify: notify2 }) {
       const w = image.width * scale, h = image.height * scale;
       ctx.drawImage(image, -w / 2, -h / 2 + (caption.value ? -15 : 0), w, h);
     } else {
-      ctx.strokeStyle = "#77ffbb";
-      ctx.lineWidth = 3;
-      ctx.lineJoin = "round";
-      ctx.beginPath();
-      for (const [x, y] of [[84, 44], [105, 44], [114, 24], [124, 56], [132, 36], [137, 44], [156, 44]]) ctx.lineTo(x - 120, y - 62);
-      ctx.stroke();
+      ctx.drawImage(logo, 14, 22, 212, 78, -106, caption.value ? -53 : -40, 212, 78);
     }
     ctx.restore();
     ctx.font = "bold 19px Arial";
     ctx.textAlign = "center";
-    ctx.fillStyle = "#ebfff9";
-    ctx.fillText(caption.value, 120, image ? 110 : 85, 226);
+    ctx.fillStyle = image ? "#ebfff9" : "#111312";
+    ctx.fillText(caption.value, 120, 110, 226);
     const rgba = ctx.getImageData(0, 0, 240, 135).data;
     for (let i = 0; i < pixels.length; i++) {
       pixels[i] = rgba[i * 4] >> 3 << 11 | rgba[i * 4 + 1] >> 2 << 5 | rgba[i * 4 + 2] >> 3;
@@ -13599,7 +13604,6 @@ function mountSplashPanel(root, { download: download2, notify: notify2 }) {
       if (id !== uploadId2) return bitmap.close();
       image?.close();
       image = bitmap;
-      if (caption.value === "POWER SAMPLE") caption.value = "";
       draw();
     } catch {
       notify2("\u8BF7\u9009\u62E9 8 MB \u4EE5\u5185\u7684 PNG\u3001JPG \u6216 WebP \u56FE\u7247", "error");
@@ -13609,13 +13613,18 @@ function mountSplashPanel(root, { download: download2, notify: notify2 }) {
     uploadId2++;
     image?.close();
     image = null;
-    caption.value = "POWER SAMPLE";
+    caption.value = "";
     $3("#crop").selectedIndex = 0;
-    $3("#background").value = "#071517";
+    $3("#background").value = "#f7f3f7";
     for (const el of root.querySelectorAll("input[type=range]")) el.value = el.defaultValue;
     draw();
   };
-  $3("#logo-export").onclick = () => download2("boot_logo.hpp", splashHeader(pixels, duration));
+  exportButton.onclick = () => download2("boot_logo.hpp", splashHeader(pixels, duration, !image));
+  logo.onload = () => {
+    if (!image) draw();
+  };
+  logo.onerror = () => notify2("\u672A\u80FD\u52A0\u8F7D XRobot \u5F00\u673A\u56FE\u6848", "error");
+  logo.src = "./img/xrobot.png";
   $3("#logo-reset").click();
 }
 
@@ -14207,6 +14216,7 @@ function wireless() {
       ${row("\u672C\u673A MAC", "mac") + row("\u4FE1\u9053", "channel") + row("\u4FE1\u53F7 RSSI", "rssi") + row("AP \u5DF2\u8FDE\u5BA2\u6237\u7AEF\u6570", "staClients") + row("HTTP \u670D\u52A1", "httpStatus")}
       <p class="card-note" id="usb-ip" hidden></p>
       <div class="card-actions">${Object.entries(wifiModes).map(([key, label]) => device("wifi-" + key, label)).join("")}</div>
+      <p class="card-note">\u65B0\u7248\u56FA\u4EF6\u4F1A\u8BB0\u4F4F Wi-Fi \u5F00\u5173\u548C\u6A21\u5F0F\u3002\u677F\u4E0A\u5207\u5230 INFO \u9875\uFF0C\u957F\u6309\u53F3\u952E 1 \u79D2\u5373\u53EF\u5F00\u5173 Wi-Fi\u3002\u6545\u969C\u9501\u5B58\u65F6\u53F3\u952E\u7528\u4E8E\u6545\u969C\u786E\u8BA4\u3002</p>
       <form id="wifi-credentials" autocomplete="off">
         <fieldset disabled>
         <legend>\u7F51\u7EDC\u51ED\u636E</legend>

@@ -111,13 +111,11 @@ void PowerMeterApp::Start()
   }
 
   // 1. Load validated persistent settings (falls back to safe defaults on mismatch).
-  //    Output is NEVER persisted ON; Wi-Fi starts offline until locally enabled.
+  //    Only Wi-Fi may resume automatically. Load output always starts OFF.
   {
     LibXR::Mutex::LockGuard lock(settings_mutex_);
     (void)settings_store_.Load();
-    SettingsData active = settings_store_.Get();
-    // Enforce offline-by-default network boot policy per specification.
-    active.wifi_enabled = false;
+    const SettingsData& active = settings_store_.Get();
     active_settings_ = active;
     pending_cal_snapshot_.Store(active.calibration);
     // No tasks exist yet. Install the whole policy before accepting any command.

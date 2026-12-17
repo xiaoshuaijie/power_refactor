@@ -6,7 +6,7 @@
 
 ## 1　模块归属与交付形态
 
-严格遵循 [xrobot 模块管理](../xrobot-skills/skills/xrobot/references/modules.md)、[xrobot-contrib 模块规范](../xrobot-skills/skills/xrobot-contrib/references/module-development.md) 与 [LibXR 编码规范](../xrobot-skills/skills/xrobot-contrib/references/coding-conventions.md)，三个模块均由 XRobot 按锁文件检出。各模块的接口与验证范围见下表。
+严格遵循 [xrobot 模块管理](https://github.com/xrobot-org/xrobot-skills/blob/c0c2b0d00704f2f9bad4b23bc7fdc19cedce827b/skills/xrobot/references/modules.md)、[xrobot-contrib 模块规范](https://github.com/xrobot-org/xrobot-skills/blob/c0c2b0d00704f2f9bad4b23bc7fdc19cedce827b/skills/xrobot-contrib/references/module-development.md) 与 [LibXR 编码规范](https://github.com/xrobot-org/xrobot-skills/blob/c0c2b0d00704f2f9bad4b23bc7fdc19cedce827b/skills/xrobot-contrib/references/coding-conventions.md)，三个模块均由 XRobot 按锁文件检出。各模块的接口与验证范围见下表。
 
 | 模块 | 仓库与分发策略 | 目标角色 | 核心能力与规范要点 |
 |---|---|---|---|
@@ -41,7 +41,7 @@
 
 ### 3.2 工程目录与 XRobot 集成布局
 
-对标 [bsp-dev-mc02](file:///E:/RM/libxr_exe/bsp-dev-mc02) 与 `xrobot-skills`，BSP 布局如下：
+对标 `bsp-dev-mc02` 与 `xrobot-skills`，BSP 布局如下：
 
 ```text
 CMakeLists.txt                ESP-IDF 顶层工程配置
@@ -64,7 +64,7 @@ main/CMakeLists.txt           设置 XROBOT_MODULES_DIR，接入 libxr/cmake/esp
 main/main.cpp                 极简 ESP-IDF app_main()，转调 PowerSampleAppMain()
 main/application/             全量重写的应用层（P1–P4 逐步交付）
 remote/                       全新 ESP-IDF + LibXR 遥控器固件（P4）
-web-flash/                    PC 端 Web Serial 刷写与开机动画导出工具
+web/                          PC 端 Web Serial 刷写与开机动画导出工具
 ```
 
 ### 3.3 Normal / Pro 双板型构建与防错机制
@@ -72,7 +72,7 @@ web-flash/                    PC 端 Web Serial 刷写与开机动画导出工�
 `main/CMakeLists.txt` 在配置阶段交叉校验 Kconfig 板型与 `User/xrobot_main.hpp` 顶部的 `// xrobot: config` 来源，不匹配直接报错终止编译，杜绝错版混编：
 
 ```powershell
-xrobot setup --frozen
+python tools/setup_modules.py
 
 # Normal 版（INA226，2 mΩ）
 xrobot gen -c User/Config/normal.yaml
@@ -100,7 +100,7 @@ idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sd
 - **Normal（`INA226`）**：默认 2000 µΩ 分流、`Averaging::AVG_4`、`US_1100` 双通道转换（标称 8.8 ms）、轮询 10 ms、发布 `ina226_data`。
 - **Pro（官方 `xrobot-org/INA228`，`775d0c9`）** 的构造参数由 [pro.yaml](../User/Config/pro.yaml) 提供。地址常量 `INA228_ADDRESS` 为 64（0x40），供启动探测和驱动共用。分流电阻为 500 µΩ，`adcrange_div4=false`，最小采样间隔 10 ms，监控循环休眠 2 ms。Topic 名称 `ina228_data` 须与 `PowerMeterApp::BindSensorTopic` 一致。
   - 启动时先运行控制任务，再只读校验厂商 ID 和器件 ID。探测失败时每秒重试，控制任务按原有自检超时规则处理。保留 `auto_init=true`，以便官方构造函数写入配置。若配置写入失败，构造函数会持续重试。运行期间读失败后，驱动继续轮询，没有原定制版的自动重新配置流程。
-  - 官方驱动固定 `ADC_CONFIG=0xFB68`（三通道各 1052 µs，无平均），原定制版使用 `0xFB69`（4 次平均）。平均次数、转换时间、温度开关和单次操作超时都不属于官方构造参数。ESP32 I²C 总线在 BSP 设置 50 ms 超时。
+  - 锁定的上游驱动固定使用 `ADC_CONFIG=0xFB68`。项目通过 [INA228 补丁](../tools/ina228-adc.patch) 将平均次数、转换时间和结温采样开关加入构造参数。当前 Pro 配置保持三通道各 1052 µs、单次采样、开启结温。ESP32 I²C 总线在 BSP 设置 50 ms 超时。
   - 未完成转换、通信异常和溢出都发布 `valid=false`。开通期间控制器收到无效样本会关断并锁存 `SENSOR_OFFLINE`。需在实板验证采样噪声、无效样本频率和掉电恢复。Pro 的轮询率按驱动发布次数统计。
 - **统一适配层 `SensorAdapter`**：
   - 统一输出 `MeterSample`（`seq`、`timestamp_ms`、`bus_voltage_v`、`shunt_voltage_v`、`current_a`、`power_w`、`die_temp_c`、`valid`、`source`）。
@@ -121,7 +121,7 @@ idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sd
 
 - **16 行 Strip Buffer 渲染引擎**使用 7680 B 画布，按条带调用 `ST7789::WriteRect()`。2026-12-16 的 Pro 实板测试中，默认 DMA 阈值 3 会使屏幕停留在旧画面，即使软件报告帧写入成功。仅将阈值改为 0 后，操作者确认彩条及 FPS 可见。保留全 DMA 并把单块扩到 1920 B 后，调试构建测得彩条约 31 FPS，主页约 25 FPS，波形页约 16 FPS。普通页面尚未达到 30 FPS 目标。
 - **USB 屏幕诊断**可用 `bench status` 只读查询运行时间、模式（0 开机、1 普通、2 彩条）、页号（0–4）、完整帧数、失败次数、最后错误和条带纵坐标（−1 表示非条带操作或未报错）、复位原因（ESP-IDF 的 `esp_reset_reason_t`）、左右短按计数及两个任务的最小剩余栈字节数。`bench on` 和 `bench off` 进入和退出彩条页，普通模式下 `bench prev` 和 `bench next` 可绕过按键模拟翻页。屏幕无 MISO，软件写完不代表面板实际显示，验收还需目视确认。
-- **开机动画**：由 [web-flash](../web-flash/README.md) 导出 `boot_logo.hpp`，在 `UIManager` 完成 `ST7789::Init()` 后逐行渲染，按键可随时跳过，发生故障或关断事件优先中断。
+- **开机动画**：由 [Power Sample Studio](../web/README.md) 导出 `boot_logo.hpp`，在 `UIManager` 完成 `ST7789::Init()` 后逐行渲染，按键可随时跳过，发生故障或关断事件优先中断。
 - **页面与交互**：
   - 5 个页面：实时主屏（电压/电流/功率/输出状态/数据年龄/故障旗标）、电量与运行时间、实时极值曲线、保护阈值与本机设置、网络与设备信息。
   - 按键：左右短按翻页、中键按下即刻关断、中键长按 1 s 发起开通、左键长按 1 s 旋屏（`DEG_90` ↔ `DEG_270`）、上电按住的键须先松开才生效；故障解除采用独立确认手势，不与开通合并。
@@ -130,23 +130,23 @@ idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sd
 
 - **持久化设置（`SettingsStore`）**：直接基于 `LibXR::ESP32NvsFlashDatabase("meter_cfg")`，保存带 `schema_version`、`board_variant` 与 CRC32 的结构体，依托 NVS 原生页校验与 `nvs_commit` 原子提交；版本不符、板型不符或损坏时回退安全默认值并保持输出关闭。默认不记忆开通状态，配置写入限频。
 - **USB 串口（`UsbConsole`）**：独占 `ESP32CDCJtag`，同时支持人类友好的交互命令（`help` / `status` / `on` / `off` / `cal` / `cfg` / `stream`）与带版本和 `request_id` 的逐行 JSON 协议，限行长与发送速率，刷写前自动释放。
-- **设备网页（`NetService`）**：默认离线，本机确认后启用 AP/STA。内嵌 `gzip` 压缩单页应用，提供统一 REST API v1：`GET /api/v1/status`、`PUT /api/v1/output`（`enabled: true/false` + `request_id`）、`POST /api/v1/fault/clear`、`GET/PUT /api/v1/settings`、`POST /api/v1/calibrate`。区分 `400` / `403` / `409`（故障锁定） / `503` 错误码，读写权限分离。
+- **设备网页（`NetService`）**：首次启动关闭 Wi-Fi，之后恢复上次保存的开关和 AP/STA 模式。关闭时保留模式与凭据，开关、模式或凭据变更立即写入 NVS。INFO 页长按右键 1 秒切换 Wi-Fi，故障锁存时优先执行故障确认。内嵌 `gzip` 压缩单页应用，提供统一 REST API v1：`GET /api/v1/status`、`PUT /api/v1/output`（`enabled: true/false` + `request_id`）、`POST /api/v1/fault/clear`、`GET/PUT /api/v1/settings`、`POST /api/v1/calibrate`。区分 `400` / `403` / `409`（故障锁定） / `503` 错误码，读写权限分离。
 - **ESP-NOW v1 与新遥控器（`remote/`）**：定宽打包结构体（带 `static_assert(sizeof(...))`、魔数、协议版本、消息类型、会话 ID、递增序号、载荷与校验），本机确认配对后采用加密单播。便携按键版按需唤醒并显示主机回执；常在线急停版持续心跳续期租约，按下急停立即关断，释放保持关闭，租约超时自动关断并锁存。
 
-## 7　USB 固件打包与刷写（`web-flash/`）
+## 7　USB 固件打包与刷写（`web/`）
 
 - 统一针对 4 MB 分区布局（`nvs 0x9000/0x6000`、`phy_init 0xf000/0x1000`、`factory 0x10000/0x300000`），彻底移除旧 2 MB 与历史兼容表分支。
-- `pack.js` 从 `flasher_args.json` 校验芯片、引导、分区与应用描述符后生成 `.pmfw`；浏览器端先检测再确认写入，相同引导与分区表仅更新 `factory`，空白分区表或引导变更则三段写入，遇未知或旧版分区直接中止并提示备份。
+- [`tools/pack-firmware.mjs`](../tools/pack-firmware.mjs) 从 `flasher_args.json` 校验芯片、引导、分区与应用描述符后生成 `.pmfw`；浏览器端先检测再确认写入，相同引导与分区表仅更新 `factory`，空白分区表或引导变更则三段写入，遇未知或旧版分区直接中止并提示备份。
 
 ## 8　分阶段实施顺序与验收标准（P0–P5）
 
-验收分级严格对齐 [testing-and-acceptance.md](../xrobot-skills/skills/xrobot-contrib/references/testing-and-acceptance.md)（L1 静态/编译、L2 主机确定性回归、L3 Sanitizer、L6 目标交叉编译、L7 实板验收、L8 发布验收）：
+验收分级严格对齐 [testing-and-acceptance.md](https://github.com/xrobot-org/xrobot-skills/blob/c0c2b0d00704f2f9bad4b23bc7fdc19cedce827b/skills/xrobot-contrib/references/testing-and-acceptance.md)（L1 静态/编译、L2 主机确定性回归、L3 Sanitizer、L6 目标交叉编译、L7 实板验收、L8 发布验收）：
 
 | 阶段 | 交付内容 | 完成证据 |
 |---|---|---|
-| **P0 模块标准化与 BSP 基线** | 发布官方规范版 `xiaoshuaijie/INA226`、`xiaoshuaijie/ST7789`（`dev`/`master` + Module CI）；接入官方 `xrobot-org/INA228`；建立标准 `Modules/`、`User/`、4 MB `sdkconfig.defaults` / `partitions.csv` 与板型交叉校验；同步更新 `docs/` 与 `web-flash/` | L1/L2/L3：`xrobot module show`、`clang-format`、WSL ASan/UBSan 单元测试全过，Module CI 绿灯；L6：`xrobot setup --frozen` + Normal/Pro 双板型 ESP32-C3 编译通过且错版拦截生效 |
+| **P0 模块标准化与 BSP 基线** | 发布官方规范版 `xiaoshuaijie/INA226`、`xiaoshuaijie/ST7789`（`dev`/`master` + Module CI）；接入官方 `xrobot-org/INA228`；建立标准 `Modules/`、`User/`、4 MB `sdkconfig.defaults` / `partitions.csv` 与板型交叉校验；同步更新 `docs/` 与 `web/` | L1/L2/L3：`xrobot module show`、`clang-format`、WSL ASan/UBSan 单元测试全过，Module CI 绿灯；L6：`python tools/setup_modules.py` + Normal/Pro 双板型 ESP32-C3 编译通过且错版拦截生效 |
 | **P1 硬件实装与外设基准** | 实板跑通 `User/app_main.cpp`、验证 GPIO10 上电电平、实现 `SensorAdapter` 与 `ST7789` 彩条/四角/帧率测试 | L7：记录两板型 ID 校验、零点/正反向误差、拔插重连、ST7789 四向偏移与 40 MHz DMA 耗时 |
 | **P2 本机安全闭环** | 实现 `PowerControl`、`SettingsStore`、`InputBuzzer`、`double` 积分与 `ESP32Watchdog` | L2 状态机/保护/积分主机测试 + L7 实板急停时延（1/10/50/299 ms）、卡键与断电恢复测试 |
 | **P3 高效 UI 与开机动画** | 实现 16 行 Strip Buffer 渲染、5 页面、极值曲线、旋屏与 `MeterSplash` 集成 | L6/L7：30+ FPS 无闪烁、动画/旋屏期间急停时延不劣化、长跑内存平稳 |
 | **P4 新协议、网络与遥控器** | 实现 `UsbConsole`、`NetService`（HTTP v1 + ESP-NOW v1）及 `remote/` 两款新遥控器 | L2 协议编解码/重放回归 + L7 丢包、乱序、切信道、租约超时与多入口并发测试 |
-| **P5 发布与官方索引提交** | 两个模块提交 XRobot 官方索引、ESP32-C3 CI、Normal/Pro 正式 `.pmfw` 签名与 `web-flash` HTTPS 部署 | L8：空片/升级刷写、错版拦截、拔线恢复与实机全功能验收通过 |
+| **P5 发布与官方索引提交** | 两个模块提交 XRobot 官方索引、ESP32-C3 CI、Normal/Pro 正式 `.pmfw` 签名与 `web` HTTPS 部署 | L8：空片/升级刷写、错版拦截、拔线恢复与实机全功能验收通过 |

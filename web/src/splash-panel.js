@@ -1,6 +1,6 @@
 import { icon } from './icons.js'
 
-export function splashHeader(data, duration = 1200) {
+export function splashHeader(data, duration = 1200, xrobot = false) {
   if (data.length !== 240 * 135 || !Number.isInteger(duration) || duration < 500 || duration > 5000) {
     throw new RangeError('无效画布或时长')
   }
@@ -35,10 +35,11 @@ inline constexpr void RenderRow(uint32_t ms, unsigned y, uint8_t (&out)[480])
   }
   for (unsigned x = 0; x < 240; ++x)
   {
-    uint16_t p = x * 3 * DURATION_MS <= ms * 1200 ? LOGO[240 * y + x] : 0x00a2;
+    const bool visible = ${xrobot ? 'x < 14u + ms * 400u / DURATION_MS' : 'x * 3 * DURATION_MS <= ms * 1200'};
+    uint16_t p = visible ? LOGO[240 * y + x] : ${xrobot ? 'LOGO[0]' : '0x00a2'};
     if (y >= 120 && y < 122 && x >= 30 && x < 210)
     {
-      p = (x - 30) * DURATION_MS < ms * 180 ? 0x77f7 : 0x1a28;
+      p = (x - 30) * DURATION_MS < ms * 180 ? ${xrobot ? '0x1082 : 0xc638' : '0x77f7 : 0x1a28'};
     }
     out[2 * x] = static_cast<uint8_t>(p >> 8);
     out[2 * x + 1] = static_cast<uint8_t>(p);
@@ -76,13 +77,19 @@ export function mountSplashPanel(root, {download, notify}) {
   const frame = screen.createImageData(240, 135)
   const pixels = new Uint16Array(240 * 135)
   const play = $('#logo-play'), caption = $('#caption'), file = $('input[type=file]')
+  const logo = new Image()
+  const exportButton = $('#logo-export')
   let image, animation, start, elapsed, duration, uploadId = 0
 
   function render(ms) {
     for (let i = 0; i < pixels.length; i++) {
       const x = i % 240, y = Math.floor(i / 240)
-      let p = x * 3 * duration <= ms * 1200 ? pixels[i] : 0x00a2
-      if (y >= 120 && y < 122 && x >= 30 && x < 210) p = (x-30)*duration < ms*180 ? 0x77f7 : 0x1a28
+      const visible = image ? x * 3 * duration <= ms * 1200 : x < 14 + Math.floor(ms * 400 / duration)
+      let p = visible ? pixels[i] : (image ? 0x00a2 : pixels[0])
+      if (y >= 120 && y < 122 && x >= 30 && x < 210) {
+        const filled = (x-30)*duration < ms*180
+        p = image ? (filled ? 0x77f7 : 0x1a28) : (filled ? 0x1082 : 0xc638)
+      }
       frame.data[i*4] = (p >> 11) * 255 / 31
       frame.data[i*4+1] = ((p >> 5) & 63) * 255 / 63
       frame.data[i*4+2] = (p & 31) * 255 / 31
@@ -108,6 +115,8 @@ export function mountSplashPanel(root, {download, notify}) {
     animation = requestAnimationFrame(tick)
   }
   function draw() {
+    exportButton.disabled = play.disabled = !image && !logo.naturalWidth
+    if (play.disabled) return
     for (const el of root.querySelectorAll('input[type=range]')) el.parentElement.querySelector('output').value = el.value
     duration = elapsed = +$('#duration').value
     pause()
@@ -123,18 +132,14 @@ export function mountSplashPanel(root, {download, notify}) {
       const w = image.width * scale, h = image.height * scale
       ctx.drawImage(image, -w/2, -h/2 + (caption.value ? -15 : 0), w, h)
     } else {
-      ctx.strokeStyle = '#77ffbb'
-      ctx.lineWidth = 3
-      ctx.lineJoin = 'round'
-      ctx.beginPath()
-      for (const [x,y] of [[84,44],[105,44],[114,24],[124,56],[132,36],[137,44],[156,44]]) ctx.lineTo(x-120,y-62)
-      ctx.stroke()
+      // Use just the logo from the firmware's final frame. Draw the progress bar live.
+      ctx.drawImage(logo, 14, 22, 212, 78, -106, caption.value ? -53 : -40, 212, 78)
     }
     ctx.restore()
     ctx.font = 'bold 19px Arial'
     ctx.textAlign = 'center'
-    ctx.fillStyle = '#ebfff9'
-    ctx.fillText(caption.value,120,image ? 110 : 85,226)
+    ctx.fillStyle = image ? '#ebfff9' : '#111312'
+    ctx.fillText(caption.value,120,110,226)
     const rgba = ctx.getImageData(0,0,240,135).data
     for (let i = 0; i < pixels.length; i++) {
       pixels[i] = ((rgba[i*4] >> 3) << 11) | ((rgba[i*4+1] >> 2) << 5) | (rgba[i*4+2] >> 3)
@@ -154,7 +159,6 @@ export function mountSplashPanel(root, {download, notify}) {
       if (id !== uploadId) return bitmap.close()
       image?.close()
       image = bitmap
-      if (caption.value === 'POWER SAMPLE') caption.value = ''
       draw()
     } catch { notify('请选择 8 MB 以内的 PNG、JPG 或 WebP 图片', 'error') }
   }
@@ -162,12 +166,15 @@ export function mountSplashPanel(root, {download, notify}) {
     uploadId++
     image?.close()
     image = null
-    caption.value = 'POWER SAMPLE'
+    caption.value = ''
     $('#crop').selectedIndex = 0
-    $('#background').value = '#071517'
+    $('#background').value = '#f7f3f7'
     for (const el of root.querySelectorAll('input[type=range]')) el.value = el.defaultValue
     draw()
   }
-  $('#logo-export').onclick = () => download('boot_logo.hpp', splashHeader(pixels, duration))
+  exportButton.onclick = () => download('boot_logo.hpp', splashHeader(pixels, duration, !image))
+  logo.onload = () => { if (!image) draw() }
+  logo.onerror = () => notify('未能加载 XRobot 开机图案', 'error')
+  logo.src = './img/xrobot.png'
   $('#logo-reset').click()
 }

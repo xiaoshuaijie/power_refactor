@@ -1,8 +1,9 @@
 export const BG_PRESETS = [
-  { name: '春日小径', description: '樱花树下的上学路', path: './img/backgrounds/preset1.webp' },
+  { name: '星海', description: '星空下的紫色光翼', path: './img/backgrounds/starlight.webp' },
   { name: '窗边晨光', description: '阳光穿过教室的白色窗帘', path: './img/backgrounds/preset2.webp' },
   { name: '午后小憩', description: '暖色课桌与安静的午后', path: './img/backgrounds/preset3.webp' },
   { name: '晴空远山', description: '林荫坡道尽头的蓝天与山景', path: './img/backgrounds/preset4.webp' },
+  { name: '春日小径', description: '樱花树下的上学路', path: './img/backgrounds/preset1.webp' },
 ];
 
 const KEY = 'pss_bg_v1';

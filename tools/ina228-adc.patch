@@ -1,0 +1,148 @@
+diff --git a/INA228.hpp b/INA228.hpp
+index 6ede9ba..b56a37a 100644
+--- a/INA228.hpp
++++ b/INA228.hpp
+@@ -24,4 +24,36 @@ class INA228
+ {
+  public:
++  /**
++   * @brief 所有启用通道的硬件平均次数（ADC_CONFIG[2:0]）。
++   *        Hardware averaging count for all enabled channels (ADC_CONFIG[2:0]).
++   */
++  enum class Averaging : uint8_t
++  {
++    AVG_1 = 0,
++    AVG_4 = 1,
++    AVG_16 = 2,
++    AVG_64 = 3,
++    AVG_128 = 4,
++    AVG_256 = 5,
++    AVG_512 = 6,
++    AVG_1024 = 7,
++  };
++
++  /**
++   * @brief 单通道 ADC 转换时间，单位 µs。
++   *        ADC conversion time per channel in µs.
++   */
++  enum class ConversionTime : uint8_t
++  {
++    US_50 = 0,
++    US_84 = 1,
++    US_150 = 2,
++    US_280 = 3,
++    US_540 = 4,
++    US_1052 = 5,
++    US_2074 = 6,
++    US_4120 = 7,
++  };
++
+   /**
+    * @brief 发布的测量结果。
+@@ -48,4 +80,6 @@ class INA228
+     bool valid = false;              ///< 本次采样有效
+                                      ///< The sample is valid
++    bool has_die_temp = false;       ///< 已启用结温采样
++                                     ///< Die temperature sampling enabled
+   };
+
+@@ -68,4 +102,19 @@ class INA228
+     bool auto_init;  ///< 为 true 时在构造函数中配置芯片
+     ///< When true, configure the chip in the constructor
++    /// 所有启用通道的平均次数
++    /// Averaging count for all enabled channels
++    Averaging averaging = Averaging::AVG_1;
++    /// 总线电压转换时间
++    /// Bus voltage conversion time
++    ConversionTime bus_conv_time = ConversionTime::US_1052;
++    /// 分流电压转换时间
++    /// Shunt voltage conversion time
++    ConversionTime shunt_conv_time = ConversionTime::US_1052;
++    /// 芯片温度转换时间
++    /// Die temperature conversion time
++    ConversionTime temp_conv_time = ConversionTime::US_1052;
++    /// 启用芯片温度转换和读取
++    /// Enable die temperature conversion and readout
++    bool sample_die_temp = true;
+   };
+
+@@ -80,14 +129,21 @@ class INA228
+    *              Configuration parameters.
+    */
+-  INA228(LibXR::I2C& i2c, const Param& param = {.i2c_addr = 64,
+-                                                .shunt_resistor_uohm = 5000,
+-                                                .adcrange_div4 = false,
+-                                                .sample_interval_ms = 100,
+-                                                .data_topic_name = "ina228_data",
+-                                                .auto_init = true})
++  INA228(LibXR::I2C& i2c,
++         const Param& param = {.i2c_addr = 64,
++                               .shunt_resistor_uohm = 5000,
++                               .adcrange_div4 = false,
++                               .sample_interval_ms = 100,
++                               .data_topic_name = "ina228_data",
++                               .auto_init = true,
++                               .averaging = Averaging::AVG_1,
++                               .bus_conv_time = ConversionTime::US_1052,
++                               .shunt_conv_time = ConversionTime::US_1052,
++                               .temp_conv_time = ConversionTime::US_1052,
++                               .sample_die_temp = true})
+       : i2c_addr_(static_cast<uint16_t>(param.i2c_addr & 0x7Fu)),
+         shunt_resistor_uohm_(param.shunt_resistor_uohm == 0 ? 5000
+                                                             : param.shunt_resistor_uohm),
+         adcrange_div4_(param.adcrange_div4),
++        adc_config_(BuildAdcConfig(param)),
+         sample_interval_ms_(param.sample_interval_ms == 0 ? 1 : param.sample_interval_ms),
+         topic_data_(LibXR::Topic::CreateTopic<Data>(param.data_topic_name)),
+@@ -170,5 +226,5 @@ class INA228
+     }
+
+-    if (!WriteReg16(REG_ADC_CONFIG, ADC_CONFIG_DEFAULT))
++    if (!WriteReg16(REG_ADC_CONFIG, adc_config_))
+     {
+       return false;
+@@ -229,5 +285,6 @@ class INA228
+   static constexpr uint16_t DIAG_ALRT_CNVRF = 1u << 1;
+   static constexpr uint16_t DIAG_ALRT_MEMSTAT = 1u << 0;
+-  static constexpr uint16_t ADC_CONFIG_DEFAULT = 0xFB68;
++  static constexpr uint16_t ADC_CONTINUOUS_BUS_SHUNT = 0xB000;
++  static constexpr uint16_t ADC_ENABLE_TEMP = 1u << 14;
+   static constexpr uint16_t SHUNT_CALIBRATION_DEFAULT = 0x1000;
+
+@@ -236,4 +293,15 @@ class INA228
+   static constexpr float FIXED_SHUNT_UOHM = 5000.0f;
+
++  static constexpr uint16_t BuildAdcConfig(const Param& param)
++  {
++    // ADC_CONFIG[15:0] = MODE | VBUSCT | VSHCT | VTCT | AVG (TI INA228, Table 7-6).
++    return static_cast<uint16_t>(
++        ADC_CONTINUOUS_BUS_SHUNT | (param.sample_die_temp ? ADC_ENABLE_TEMP : 0u) |
++        ((static_cast<uint16_t>(param.bus_conv_time) & 7u) << 9) |
++        ((static_cast<uint16_t>(param.shunt_conv_time) & 7u) << 6) |
++        ((static_cast<uint16_t>(param.temp_conv_time) & 7u) << 3) |
++        (static_cast<uint16_t>(param.averaging) & 7u));
++  }
++
+   static int32_t SignExtend20(uint32_t val)
+   {
+@@ -325,4 +393,5 @@ class INA228
+   bool ReadAll(Data& out)
+   {
++    out.has_die_temp = (adc_config_ & ADC_ENABLE_TEMP) != 0u;
+     uint16_t diag_alrt = 0;
+     int32_t raw_shunt = 0;
+@@ -346,6 +415,6 @@ class INA228
+         !ReadSigned20(REG_BUS_VOLTAGE, raw_bus) ||
+         !ReadSigned20(REG_CURRENT, raw_current) || !ReadReg24(REG_POWER, raw_power) ||
+-        !ReadReg16(REG_DIE_TEMP, raw_temp) || !ReadReg40(REG_ENERGY, raw_energy) ||
+-        !ReadReg40(REG_CHARGE, raw_charge))
++        (out.has_die_temp && !ReadReg16(REG_DIE_TEMP, raw_temp)) ||
++        !ReadReg40(REG_ENERGY, raw_energy) || !ReadReg40(REG_CHARGE, raw_charge))
+     {
+       return false;
+@@ -368,4 +437,5 @@ class INA228
+   uint32_t shunt_resistor_uohm_ = 5000;
+   bool adcrange_div4_ = false;
++  const uint16_t adc_config_;
+   uint32_t sample_interval_ms_ = 100;
+   uint32_t last_sample_ms_ = 0;

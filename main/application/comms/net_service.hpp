@@ -70,9 +70,7 @@ CommandResult ExecuteDisplayAction(const char* action, IAppFacade& facade,
                                    CommandSource source) noexcept;
 CommandResult ForgetPairedRemote(IAppFacade& facade, CommandSource source) noexcept;
 
-/// @brief LOW 优先级 Wi-Fi / HTTP REST v1 / ESP-NOW v1 网络服务（默认离线）。
-///        LOW-priority Wi-Fi, HTTP REST v1, and encrypted ESP-NOW v1 service (offline by
-///        default until explicitly enabled locally).
+/// @brief LOW 优先级 Wi-Fi / HTTP REST v1 / ESP-NOW v1 网络服务。
 class NetService
 {
  public:
@@ -87,8 +85,7 @@ class NetService
   NetService& operator=(const NetService&) = delete;
 
 #if defined(ESP_PLATFORM)
-  /// @brief 启动网络服务后台任务（默认保持离线直到收到启用请求）。
-  ///        Start the LOW-priority NetService task (stays offline until enabled).
+  /// @brief 启动后台任务并恢复上次保存的 Wi-Fi 开关与模式，首次启动默认关闭。
   void Start(uint32_t stack_bytes = 4096U,
              LibXR::Thread::Priority priority = LibXR::Thread::Priority::LOW);
 #endif

@@ -408,6 +408,10 @@ void UIManager::HandleEvent(const UiEvent& ev)
         cmd.timestamp_ms = facade_.NowMs();
         (void)facade_.SubmitCommandAsync(cmd);
       }
+      else if (static_cast<UiPage>(page) == UiPage::NETWORK_INFO)
+      {
+        (void)facade_.ToggleLocalWifi();
+      }
       else if (static_cast<UiPage>(page) == UiPage::WAVEFORM)
       {
         const uint8_t next_m =
@@ -429,13 +433,8 @@ void UIManager::HandleEvent(const UiEvent& ev)
     }
 
     case UiEventType::TOGGLE_WIFI:
-    {
-      const bool target_en = !net_.wifi_enabled;
-      const WifiMode target_mode =
-          (settings_.wifi_mode == WifiMode::OFF) ? WifiMode::AP : settings_.wifi_mode;
-      (void)facade_.RequestWifiEnable(target_en, target_mode, CommandSource::LOCAL_UI);
+      (void)facade_.ToggleLocalWifi();
       break;
-    }
 
     case UiEventType::TOGGLE_DIAGNOSTIC:
       screen_mode_.store(
@@ -1243,11 +1242,14 @@ void UIManager::DrawPageNetwork(StripCanvas& c) const
   // Card 2: Wi-Fi AP/STA & HTTP status (y = 60..94)
   c.FillRoundRect(4, 60, 232, 34, 3, palette::PANEL);
   c.FillRect(4, 62, 3, 30, net_.wifi_enabled ? palette::ACCENT : palette::DIM);
-  std::snprintf(buf, sizeof(buf), "WIFI:%s %s", ToString(net_.mode),
+  std::snprintf(buf, sizeof(buf), "WIFI:%s %s",
+                ToString(net_.wifi_enabled ? net_.mode : settings_.wifi_mode),
                 net_.wifi_enabled
                     ? (net_.connected || net_.ap_running ? "[UP]" : "[INIT]")
                     : "[OFF]");
   c.DrawText(11, 64, buf, palette::TEXT);
+  if (snap_.state != PowerState::FAULT_LATCHED)
+    c.DrawText(116, 64, "R:1s", palette::ACCENT);
   c.DrawTextRight(230, 64, net_.http_running ? "HTTP:ON" : "HTTP:OFF",
                   net_.http_running ? palette::STATE_ON : palette::DIM);
 

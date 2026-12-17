@@ -51,10 +51,11 @@ SettingsData SettingsStore::Canonicalize(const SettingsData& in) noexcept
   out.schema_version = in.schema_version;
   out.board_variant = in.board_variant;
   out.rotation = in.rotation;
-  out.wifi_mode = in.wifi_mode;
+  // Older records used OFF as the mode and did not retain the previous selection.
+  out.wifi_mode = in.wifi_mode == WifiMode::OFF ? WifiMode::AP : in.wifi_mode;
   out.espnow_channel = in.espnow_channel;
   out.buzzer_muted = in.buzzer_muted;
-  out.wifi_enabled = in.wifi_enabled;
+  out.wifi_enabled = in.ActiveWifiMode() != WifiMode::OFF;
   out.allow_remote_enable = in.allow_remote_enable;
   out.allow_remote_fault_clear = in.allow_remote_fault_clear;
   out.remote_estop_lease_required = in.remote_estop_lease_required;
@@ -169,7 +170,16 @@ bool SettingsStore::UpdateAndScheduleSave(const SettingsData& next, uint32_t now
   }
 
   dirty_ = true;
-  if (!has_persisted_ || config_.min_save_interval_ms == 0U ||
+  // A power cycle immediately after a network change must use the new credentials
+  // and mode. Radio retries and repeated identical commands never write flash.
+  const bool wifi_changed =
+      current_.wifi_enabled != last_persisted_.wifi_enabled ||
+      current_.wifi_mode != last_persisted_.wifi_mode ||
+      std::strcmp(current_.wifi_ap_ssid, last_persisted_.wifi_ap_ssid) != 0 ||
+      std::strcmp(current_.wifi_ap_pass, last_persisted_.wifi_ap_pass) != 0 ||
+      std::strcmp(current_.wifi_sta_ssid, last_persisted_.wifi_sta_ssid) != 0 ||
+      std::strcmp(current_.wifi_sta_pass, last_persisted_.wifi_sta_pass) != 0;
+  if (!has_persisted_ || wifi_changed || config_.min_save_interval_ms == 0U ||
       (now_ms - last_save_ms_) >= config_.min_save_interval_ms)
   {
     return CommitNow(now_ms);

@@ -90,6 +90,9 @@ test('boot logo header retains row-major RGB565 pixels and duration', () => {
   const data = header.split('LOGO[240 * 135] = {')[1].split('};')[0]
   assert.deepEqual(Uint16Array.from(data.match(/0x[0-9a-f]{4}/g),Number),pixels)
   assert.match(header,/RenderRow\(/)
+  const xrobot = splashHeader(pixels, 1200, true)
+  assert.match(xrobot, /14u \+ ms \* 400u \/ DURATION_MS/)
+  assert.match(xrobot, /0x1082 : 0xc638/)
 })
 
 test('boot logo rejects truncated or oversized images and invalid timings', () => {

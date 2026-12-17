@@ -421,7 +421,7 @@ struct SettingsData
   uint32_t schema_version = SETTINGS_SCHEMA_VERSION;
   BoardVariant board_variant = BoardVariant::NORMAL_INA226;
   DisplayRotation rotation = DisplayRotation::DEG_90;
-  WifiMode wifi_mode = WifiMode::AP;
+  WifiMode wifi_mode = WifiMode::AP;  ///< Last selected AP/STA, even while disabled.
   uint8_t espnow_channel = 1U;
   bool buzzer_muted = false;
   bool wifi_enabled = false;
@@ -437,6 +437,17 @@ struct SettingsData
   char wifi_ap_pass[65] = "12345678";
   char wifi_sta_ssid[33] = "";
   char wifi_sta_pass[65] = "";
+
+  WifiMode ActiveWifiMode() const noexcept
+  {
+    return wifi_enabled ? wifi_mode : WifiMode::OFF;
+  }
+
+  void SetWifi(bool enabled, WifiMode mode) noexcept
+  {
+    if (mode != WifiMode::OFF) wifi_mode = mode;
+    wifi_enabled = enabled;
+  }
 
   static bool IsNullTerminated(const char* str, size_t max_len)
   {
@@ -1070,6 +1081,19 @@ class IAppFacade
   /// @brief 请求启用/关闭 Wi-Fi 服务 / Request enabling or disabling Wi-Fi service.
   virtual CommandResult RequestWifiEnable(bool enable, WifiMode mode,
                                           CommandSource source) = 0;
+
+  CommandResult ToggleLocalWifi()
+  {
+    auto settings = GetSettings();
+    settings.SetWifi(!settings.wifi_enabled, settings.wifi_mode);
+    constexpr auto source = CommandSource::LOCAL_UI;
+    const auto saved = UpdateSettings(settings, source);
+    if (saved != CommandResult::OK && saved != CommandResult::REJECTED_STORAGE_ERR)
+      return saved;
+    const auto queued =
+        RequestWifiEnable(settings.wifi_enabled, settings.ActiveWifiMode(), source);
+    return saved == CommandResult::OK ? queued : saved;
+  }
 
   /// @brief 请求开始/停止 ESP-NOW 配对窗口 / Request starting or stopping ESP-NOW
   /// pairing.
