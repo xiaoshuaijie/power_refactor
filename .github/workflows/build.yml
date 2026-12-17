@@ -1,0 +1,189 @@
+name: Build & Release
+
+'on':
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  format:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format
+      - name: Check tracked C++ sources
+        shell: bash
+        run: |
+          git ls-files -z -- 'main/*.hpp' 'main/*.cpp' 'User/*.hpp' 'User/*.cpp' \
+            'remote/main/*.hpp' 'remote/main/*.cpp' 'test/host/*.hpp' 'test/host/*.cpp' |
+            xargs -0 -r clang-format --dry-run --Werror
+
+  host-tests:
+    runs-on: ubuntu-latest
+    env:
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Linux host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ ninja-build pkg-config libudev-dev \
+            libwpa-client-dev libnm-dev libeigen3-dev python3 python3-pip python3-venv git
+      - name: Restore locked XRobot modules
+        run: |
+          python3 -m venv .venv
+          source .venv/bin/activate
+          python -m pip install --no-cache-dir xrobot==1.0.1
+          xrobot setup --frozen --context-ref refs/heads/master
+      - name: Build and run host tests
+        run: |
+          cmake -S test/host -B build/host-test -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build/host-test -j
+          ctest --test-dir build/host-test --output-on-failure
+
+  web-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - run: npm --prefix web test
+      - run: npm --prefix web run build
+      - name: Check firmware tools and assembly without a release
+        run: |
+          node tools/pack-firmware.mjs --help
+          node tools/assemble-pages.mjs --help
+          node tools/assemble-pages.mjs --boards web/boards.json --version ci-check --out /tmp/pages-check
+          test -s /tmp/pages-check/firmware/catalog.json
+
+  firmware:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v5.5.2
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: meter-normal
+            variant: normal
+            asset: power-sample-normal.pmfw
+            merged: power-sample-normal-merged.bin
+            project_dir: .
+            build_dir: build/normal
+            xrobot_config: User/Config/normal.yaml
+            sdkconfig_defaults: sdkconfig.defaults
+          - id: meter-pro
+            variant: pro
+            asset: power-sample-pro.pmfw
+            merged: power-sample-pro-merged.bin
+            project_dir: .
+            build_dir: build/pro
+            xrobot_config: User/Config/pro.yaml
+            sdkconfig_defaults: sdkconfig.defaults;User/Config/pro.defaults
+          - id: remote-portable
+            variant: remote-portable
+            asset: power-meter-remote-portable.pmfw
+            merged: power-meter-remote-portable-merged.bin
+            project_dir: remote
+            build_dir: remote/build/portable
+            xrobot_config: ""
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.portable.defaults
+          - id: remote-estop
+            variant: remote-estop
+            asset: power-meter-remote-estop.pmfw
+            merged: power-meter-remote-estop-merged.bin
+            project_dir: remote
+            build_dir: remote/build/estop
+            xrobot_config: ""
+            sdkconfig_defaults: sdkconfig.defaults;sdkconfig.estop.defaults
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Trust the mounted workspace in the container
+        run: git config --global --add safe.directory '*'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm --prefix web ci
+      - name: Restore XRobot modules and generate meter configuration
+        if: matrix.xrobot_config != ''
+        run: |
+          source /opt/esp/idf/export.sh
+          python -m pip install --no-cache-dir xrobot==1.0.1
+          xrobot setup --frozen --context-ref refs/heads/master
+          xrobot gen -c "${{ matrix.xrobot_config }}"
+      - name: Build and merge ESP32-C3 firmware
+        run: |
+          source /opt/esp/idf/export.sh
+          idf.py -C "${{ matrix.project_dir }}" -B "${{ matrix.build_dir }}" \
+            -D "IDF_TARGET=esp32c3" -D "SDKCONFIG_DEFAULTS=${{ matrix.sdkconfig_defaults }}" build
+          # merge-bin resolves relative output paths from the build directory.
+          mkdir -p dist
+          idf.py -C "${{ matrix.project_dir }}" -B "${{ matrix.build_dir }}" \
+            merge-bin -o "$GITHUB_WORKSPACE/dist/${{ matrix.merged }}"
+      - name: Pack and validate firmware
+        run: |
+          node tools/pack-firmware.mjs --build "${{ matrix.build_dir }}" \
+            --variant "${{ matrix.variant }}" --out "dist/${{ matrix.asset }}" --force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-${{ matrix.id }}
+          path: |
+            dist/${{ matrix.asset }}
+            dist/${{ matrix.merged }}
+          if-no-files-found: error
+
+  release:
+    runs-on: ubuntu-latest
+    needs: [format, host-tests, web-tests, firmware]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: firmware-*
+          merge-multiple: true
+          path: release-assets
+      - name: Verify all four firmware pairs and generate checksums
+        shell: bash
+        run: |
+          cd release-assets
+          for stem in power-sample-{normal,pro} power-meter-remote-{portable,estop}; do
+            for file in "$stem.pmfw" "$stem-merged.bin"; do
+              if [[ ! -s "$file" ]]; then
+                echo "::error::Missing or empty release asset $file"
+                exit 1
+              fi
+            done
+          done
+          sha256sum *.pmfw *-merged.bin > SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

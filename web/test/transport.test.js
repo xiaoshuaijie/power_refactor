@@ -1,11 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {SerialTransport} from '../src/transport-serial.js'
-import {HttpTransport, detectMixedContent, mergeWaveform} from '../src/transport-http.js'
+import {HttpTransport, detectMixedContent, mergeWaveform, defaultDeviceIp,
+  loadRecentIps, saveRecentIp} from '../src/transport-http.js'
 import {DemoTransport, DEMO_SCENARIOS} from '../src/demo-sim.js'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const status = {valid: true, v_v: 24, i_a: 1, p_w: 24, state: 'ON', output_enabled: true}
+const diagnostics = {uptime_ms: 2345, mode: 1, page: 3, low_samples: [0, 1, 2, 3], rotation: 270}
+const wifi = {enabled: true, mode: 'sta', sta_ssid: '测试', sta_pass: '12345678', ap_pass: 'abcdefgh'}
 class FakePort extends EventTarget {
   commands = []
   async open(options) {
@@ -22,7 +25,7 @@ class FakePort extends EventTarget {
       const data = JSON.parse(line)
       this.commands.push(data)
       if (this.skip === data.cmd) return
-      const response = {status, settings: {ocp_a: 20},
+      const response = {status, diagnostics, settings: {ocp_a: 20},
         calibrate: data.shunt_gain == null ? {ok: false, result: 'INVALID_ARG'} : {result: 'OK'}}[data.cmd]
       this.emit(JSON.stringify({ok: true, request_id: data.request_id, ...response}) + '\r\n')
     }})
@@ -61,13 +64,45 @@ test('serial handshake, optional unsupported calibration, UTF-8 framing, command
   assert.equal(port.commands[6], 'bench lcd')
   assert.equal(port.commands.at(-1).shunt_gain, 1)
   const sent = port.commands.length
-  await assert.rejects(usb.updateSettings({wifi_mode: 'ap'}))
+  await assert.rejects(usb.updateSettings({wifi_mode: 'invalid'}))
   await assert.rejects(usb.updateSettings({ocp_a: 15, ovp_v: NaN}))
   await assert.rejects(usb.updateCalibration({shunt_gain: Infinity, voltage_gain: 1}))
   assert.equal(port.commands.length, sent)
   await usb.disconnect()
   assert.equal(port.commands.at(-1).mode, 'off')
   assert.equal(port.closed, true)
+})
+
+test('serial diagnostics, Wi-Fi, pairing, display and 384-byte UTF-8 limit', async t => {
+  const port = new FakePort(), logs = []
+  const usb = new SerialTransport({onLine: (direction, line) => logs.push(line)})
+  await usb.connect({port})
+  t.after(() => usb.disconnect())
+  const diag = await usb.getDiagnostics()
+  assert.equal(diag.uptimeMs, 2345)
+  assert.deepEqual(diag.lowSamples, diagnostics.low_samples)
+  await usb.updateSettings({rotation: 270, wifi_mode: 'ap', ap_pass: wifi.ap_pass})
+  await usb.configureWifi(wifi)
+  await usb.setWifi('off')
+  await usb.setPairing(1)
+  await usb.forgetRemote()
+  await usb.controlDisplay('rotate')
+  assert.deepEqual(port.commands.slice(4).map(({v, request_id, ...command}) => command), [
+    {cmd: 'diagnostics'}, {cmd: 'settings', rotation: 270, wifi_mode: 'ap', ap_pass: wifi.ap_pass},
+    {cmd: 'wifi', ...wifi}, {cmd: 'wifi', mode: 'off'}, {cmd: 'pair', enabled: true},
+    {cmd: 'pair', enabled: false, clear_peer: true}, {cmd: 'display', action: 'rotate'},
+  ])
+  assert.ok(!logs.some(line => line.includes(wifi.sta_pass) || line.includes(wifi.ap_pass)))
+  const line = '测'.repeat(128)
+  await usb.sendRawLine(line)
+  assert.equal(port.commands.at(-1), line)
+  const sent = port.commands.length
+  for (const text of [line + 'a', 'x'.repeat(385), 'ab\ncd', 'ab\rcd']) {
+    await assert.rejects(usb.sendRawLine(text), /每条命令限单行 384 字节/)
+  }
+  await assert.rejects(usb.controlDisplay('off'))
+  await assert.rejects(usb.configureWifi({ap_pass: 'short'}))
+  assert.equal(port.commands.length, sent)
 })
 
 test('serial stop supersedes queued ON, hot unplug rejects pending RPC and unlocks port', async () => {
@@ -114,6 +149,46 @@ test('HTTP rejects mixed content before any request and allows local preview', a
   await assert.rejects(http.connect({baseUrl: 'ftp://device'}))
 })
 
+test('device defaults prefer non-loopback HTTP hosts and retain eight distinct recent addresses', () => {
+  const data = new Map()
+  const storage = {getItem: key => data.get(key), setItem: (key, value) => data.set(key, value)}
+  const key = 'studio.http.ips.v1'
+  data.set(key, 'broken')
+  assert.equal(defaultDeviceIp({}, storage), '192.168.4.1')
+  for (let i = 1; i <= 10; i++) saveRecentIp('192.168.0.' + i, storage)
+  saveRecentIp('http://192.168.0.6/', storage)
+  const expected = [6,10,9,8,7,5,4,3].map(n => '192.168.0.' + n)
+  assert.deepEqual(JSON.parse(data.get(key)), expected)
+  assert.deepEqual(loadRecentIps(storage), expected)
+  for (const origin of ['http://localhost:8175', 'http://127.0.0.1', 'http://[::1]:8175', 'https://studio.test']) {
+    assert.equal(defaultDeviceIp(new URL(origin), storage), expected[0])
+  }
+  assert.equal(defaultDeviceIp(new URL('http://meter.local:8080'), storage), 'meter.local:8080')
+  assert.equal(defaultDeviceIp({protocol: 'http:', origin: 'http://192.168.4.1'}, storage), '192.168.4.1')
+  saveRecentIp('https://meter.local/path', storage)
+  assert.equal(defaultDeviceIp({}, storage), 'https://meter.local')
+  assert.deepEqual(loadRecentIps({getItem() { throw new Error('denied') }}), [])
+})
+
+test('HTTP probe fetches only status, validates origin and response, and aborts on timeout', async () => {
+  const calls = []
+  const fetchImpl = async (url, opts) => {
+    calls.push([url, opts.method])
+    return {ok: true, json: async () => ({meter: {sensor: 'INA228', bus_voltage_v: 23}})}
+  }
+  const result = await HttpTransport.probe('meter.local:8080/path', {fetchImpl})
+  assert.deepEqual([result.ok, result.origin, result.status.sensor, result.status.voltageV, result.status.transportSource],
+    [true, 'http://meter.local:8080', 'INA228', 23, 'http'])
+  await assert.rejects(HttpTransport.probe('meter.local', {fetchImpl, pageOrigin: 'https://studio.test'}), /Mixed Content/)
+  await assert.rejects(HttpTransport.probe('ftp://meter', {fetchImpl}))
+  assert.deepEqual(calls, [['http://meter.local:8080/api/v1/status', 'GET']])
+  await assert.rejects(HttpTransport.probe('meter', {fetchImpl: async () => ({
+    ok: false, json: async () => ({result: 'NOT_READY'}),
+  })}), {code: 'NOT_READY'})
+  await assert.rejects(HttpTransport.probe('meter', {timeoutMs: 5, fetchImpl: (_, {signal}) =>
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))}), {name: 'AbortError'})
+})
+
 test('HTTP disconnect aborts outstanding fetch and drops the old session', async () => {
   let signal
   const http = new HttpTransport({fetchImpl: async (_, options) => {
@@ -139,8 +214,8 @@ test('HTTP polling decodes paired extrema, REST methods, errors and disconnect',
   const calls = [], waves = []
   let received
   const first = new Promise(resolve => { received = resolve })
-  const http = new HttpTransport({pageOrigin: 'http://localhost', onWaveform: points => {
-    waves.push(points)
+  const http = new HttpTransport({pageOrigin: 'http://localhost', onWaveform: (points, meta) => {
+    waves.push({points, meta})
     received()
   }, fetchImpl: async (url, opts) => {
     assert.ok(url.startsWith('http://192.168.4.1/api/v1/'))
@@ -159,12 +234,16 @@ test('HTTP polling decodes paired extrema, REST methods, errors and disconnect',
     assert.equal(init.status.voltageV, 23)
     assert.equal(init.calibration.shunt_gain, 1)
     await first
-    assert.deepEqual(waves[0].map(p => [p.tsMs, p.voltageV, p.currentA, p.powerW]), [[10,20,-5,-120], [10,24,5,120]])
+    assert.deepEqual(waves[0].points.map(p => [p.tsMs, p.voltageV, p.currentA, p.powerW]), [[10,20,-5,-120], [10,24,5,120]])
+    assert.deepEqual(waves[0].meta, {seq: 8, bucketSpanMs: 100})
     await http.setStreamInterval(0)
     await http.setOutput(true)
     await http.emergencyStop()
     await assert.rejects(http.clearFault(), {code: 'LOCAL_CONFIRM_REQUIRED'})
     await http.resetEnergy()
+    assert.deepEqual(http.session.tracker, {})
+    assert.deepEqual(http.session.envelope, [])
+    assert.deepEqual(waves.at(-1), {points: [], meta: null})
     await http.updateSettings({ocp_a: 15})
     await http.updateCalibration({current_offset_a: 0.1})
     assert.deepEqual(calls.slice(-6), [
@@ -174,6 +253,36 @@ test('HTTP polling decodes paired extrema, REST methods, errors and disconnect',
   } finally { await http.disconnect() }
   await assert.rejects(http.getStatus(), /未连接/)
   await tick()
+})
+
+test('HTTP diagnostics, settings, Wi-Fi, remote pairing and display match firmware routes', async t => {
+  const calls = []
+  const http = new HttpTransport({fetchImpl: async (url, opts) => {
+    const path = new URL(url).pathname
+    calls.push([path, opts.method, opts.body && JSON.parse(opts.body)])
+    return {ok: true, json: async () => path.endsWith('/diagnostics') ? diagnostics : {ok: true}}
+  }})
+  await http.connect({baseUrl: 'meter.local', intervalMs: 0})
+  t.after(() => http.disconnect())
+  const diag = await http.getDiagnostics()
+  assert.deepEqual([diag.uptimeMs, diag.rotation, diag.lowSamples], [2345, 270, [0, 1, 2, 3]])
+  await http.updateSettings({wifi_mode: 'sta', rotation: 90, has_ap_pass: true})
+  await http.configureWifi(wifi)
+  await http.setWifi('ap')
+  await http.setPairing(true)
+  await http.setPairing(0)
+  await http.forgetRemote()
+  await http.controlDisplay('diag_toggle')
+  await assert.rejects(http.controlDisplay('invalid'))
+  await assert.rejects(http.configureWifi({ap_ssid: ''}))
+  assert.deepEqual(calls.slice(2), [
+    ['/api/v1/diagnostics', 'GET', undefined],
+    ['/api/v1/settings', 'PUT', {wifi_mode: 'sta', rotation: 90}],
+    ['/api/v1/wifi', 'POST', wifi], ['/api/v1/wifi', 'POST', {mode: 'ap'}],
+    ['/api/v1/remote/pair', 'POST', {enabled: true}], ['/api/v1/remote/pair', 'POST', {enabled: false}],
+    ['/api/v1/remote/pair', 'POST', {enabled: false, clear_peer: true}],
+    ['/api/v1/display', 'POST', {action: 'diag_toggle'}],
+  ])
 })
 
 test('demo scenes, sample rate, setting bounds, calibration, charge and stop', async t => {
@@ -199,6 +308,75 @@ test('demo scenes, sample rate, setting bounds, calibration, charge and stop', a
   }
   await demo.emergencyStop()
   assert.equal((await demo.getStatus()).state, 'OFF')
+})
+
+test('demo meter, Wi-Fi credentials, pairing window and peer state follow controls', async t => {
+  const demo = new DemoTransport()
+  t.after(() => demo.disconnect())
+  const {settings} = await demo.connect()
+  const point = demo.step()
+  assert.deepEqual([point.sensor, point.sensorOnline, point.shuntVoltageV, point.pollHz, point.mac],
+    ['INA228', true, point.currentA * 0.0005, 500, 'AA:BB:CC:DD:EE:01'])
+  assert.ok(point.onDurationMs > 0 && point.activeRuntimeMs > 0 && point.validSamples > 0)
+  await demo.emergencyStop()
+  assert.equal((await demo.getStatus()).onDurationMs, 0)
+  await demo.resetEnergy()
+  assert.equal((await demo.getStatus()).activeRuntimeMs, 0)
+  assert.deepEqual([settings.ap_ssid, settings.sta_ssid, settings.has_ap_pass, settings.has_sta_pass],
+    ['PowerMeter', '', true, false])
+  assert.deepEqual([settings.otp_ext_c, settings.ocp_debounce_ms, settings.ovp_debounce_ms,
+    settings.uvp_debounce_ms, settings.sensor_stale_timeout_ms, settings.enable_min_interval_ms],
+    [80, 0, 0, 50, 250, 300])
+  await demo.configureWifi({...wifi, ap_pass: ''})
+  const next = await demo.getSettings(), sta = await demo.getStatus()
+  assert.deepEqual([next.wifi_mode, next.has_sta_pass, next.has_ap_pass, sta.ssid, sta.httpRunning],
+    ['sta', true, false, wifi.sta_ssid, true])
+  assert.ok(sta.rssi < 0 && !('sta_pass' in next) && !('ap_pass' in next))
+  await demo.configureWifi({enabled: false})
+  assert.equal((await demo.getStatus()).wifiEnabled, false)
+  await demo.configureWifi({enabled: true})
+  assert.equal((await demo.getStatus()).wifiMode, 'sta')
+  await demo.setWifi('ap')
+  const ap = await demo.getStatus()
+  assert.deepEqual([ap.apRunning, ap.staClients, ap.ssid, ap.espnowReady], [true, 1, 'PowerMeter', true])
+  await assert.rejects(demo.configureWifi({ap_pass: 'short'}))
+  await demo.setPairing(true)
+  const remote = await demo.getStatus()
+  assert.ok(remote.pairingActive && remote.remotePaired && remote.remoteLinked)
+  assert.ok(remote.remoteMac && remote.remoteRssi < 0 && remote.remoteSessionId)
+  await demo.setPairing(false)
+  assert.equal((await demo.getStatus()).pairingActive, false)
+  assert.equal((await demo.getStatus()).remotePaired, true)
+  await demo.forgetRemote()
+  const forgotten = await demo.getStatus()
+  assert.deepEqual([forgotten.remotePaired, forgotten.remoteLinked, forgotten.remoteMac,
+    forgotten.remoteSessionId, forgotten.remoteLeaseActive, forgotten.remoteLeaseRemainingMs],
+    [false, false, '', 0, false, 0])
+})
+
+test('demo diagnostics follow rotation, five pages and diagnostic mode', async t => {
+  const demo = new DemoTransport()
+  t.after(() => demo.disconnect())
+  await demo.connect()
+  demo.step()
+  const initial = await demo.getDiagnostics()
+  assert.ok(initial.ready && initial.uptimeMs > 0 && initial.fps > 0)
+  assert.deepEqual([initial.mode, initial.page, initial.rotation], [1, 0, 90])
+  await demo.controlDisplay('rotate')
+  assert.equal((await demo.getStatus()).rotation, 270)
+  assert.equal((await demo.getDiagnostics()).rotation, 270)
+  assert.equal((await demo.getSettings()).rotation, 270)
+  await demo.updateSettings({rotation: 90})
+  assert.equal((await demo.getDiagnostics()).rotation, 90)
+  for (const [action, page, mode] of [['next', 1, 1], ['prev', 0, 1], ['prev', 4, 1], ['next', 0, 1],
+    ['diag_on', 0, 2], ['diag_off', 0, 1], ['diag_toggle', 0, 2], ['next', 0, 1]]) {
+    await demo.controlDisplay(action)
+    const diag = await demo.getDiagnostics()
+    assert.deepEqual([diag.page, diag.mode], [page, mode])
+  }
+  await demo.controlDisplay('reinit')
+  await demo.controlDisplay('beep')
+  await assert.rejects(demo.controlDisplay('invalid'))
 })
 
 test('demo OCP latch records the impulse and clears only to OFF after recovery', async t => {

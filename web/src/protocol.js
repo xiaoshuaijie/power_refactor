@@ -22,6 +22,24 @@ export const FAULT_CODE_LABELS = Object.freeze({
 })
 const faults = Object.keys(FAULT_CODE_LABELS)
 const num = (value, fallback = 0) => Number.isFinite(value) ? value : fallback
+export const DISPLAY_ACTIONS = Object.freeze(['prev', 'next', 'rotate', 'diag_on', 'diag_off', 'diag_toggle', 'reinit', 'beep'])
+
+export function validateDisplayAction(action) {
+  if (!DISPLAY_ACTIONS.includes(action)) throw new Error('无效的屏幕操作，请选择：' + DISPLAY_ACTIONS.join('、'))
+  return action
+}
+
+export function normalizeDiagnostics(raw = {}) {
+  return {
+    uptimeMs: num(raw.uptime_ms), ready: !!raw.ready, mode: num(raw.mode), page: num(raw.page),
+    fps: num(raw.fps), frameMs: num(raw.frame_ms), frames: num(raw.frames), errors: num(raw.errors),
+    lastError: num(raw.last_error), failedY: num(raw.failed_y, -1), resetReason: num(raw.reset_reason),
+    leftClicks: num(raw.left_clicks), rightClicks: num(raw.right_clicks),
+    uiStackFree: num(raw.ui_stack_free), inputStackFree: num(raw.input_stack_free),
+    lowMask: num(raw.low_mask), lowSamples: Array.from({length: 4}, (_, i) => num(raw.low_samples?.[i])),
+    rotation: raw.rotation === 270 ? 270 : 90,
+  }
+}
 
 // A tracker belongs to one device session. Reset it after reset_energy.
 export function normalizeTelemetry(raw, transportSource = 'usb', prevTracker = {}, now = () => performance.now()) {
@@ -45,7 +63,7 @@ export function normalizeTelemetry(raw, transportSource = 'usb', prevTracker = {
   Object.assign(tracker, peaks)
   const hasDieTemp = m.has_die_temp !== false && Number.isFinite(m.die_temp_c)
   return {
-    tsMs: Number.isFinite(ts) ? ts : now(), seq: num(m.seq), valid,
+    tsMs: Number.isFinite(ts) ? ts : num(now()), seq: num(m.seq), valid,
     board: raw.board ?? 'unknown', state: p.state ?? 'UNKNOWN',
     outputEnabled: p.output_enabled === true, enableEpoch: num(p.enable_epoch),
     source: p.last_source ?? p.source ?? 'none', fault, faultCode: num(p.fault_code, faults.indexOf(fault)),
@@ -53,21 +71,37 @@ export function normalizeTelemetry(raw, transportSource = 'usb', prevTracker = {
     conditionCleared: !!p.condition_cleared, localConfirmed: !!p.local_confirmed,
     buzzerMuted: !!p.buzzer_muted, remoteLeaseActive: !!p.remote_lease_active,
     remoteLeaseRemainingMs: num(p.remote_lease_remaining_ms),
+    sensor: m.sensor ?? 'NONE', sensorOnline: !!(p.sensor_online ?? m.sensor_online ?? valid),
+    shuntVoltageV: num(m.shunt_voltage_v ?? m.shunt_v),
+    onDurationMs: num(p.on_duration_ms ?? raw.on_duration_ms),
+    activeRuntimeMs: num(m.active_runtime_ms ?? raw.active_runtime_ms),
+    pollHz: num(m.poll_hz ?? raw.poll_hz), validSamples: num(m.valid_samples ?? raw.valid_samples),
+    rotation: raw.rotation === 270 || p.rotation === 270 ? 270 : 90,
     voltageV: num(v), currentA: num(i), powerW: num(w),
     dieTempC: hasDieTemp ? m.die_temp_c : null, hasDieTemp,
     chargeMah: num(m.mah ?? m.charge_mah), energyMwh: num(m.mwh ?? m.energy_mwh),
     sampleAgeMs: num(m.age_ms ?? m.sample_age_ms), effectiveHz: num(m.hz ?? m.effective_hz),
     ...peaks, wifiEnabled: n.wifi_enabled ?? wifiMode !== 'off', wifiMode,
+    mac: n.mac ?? '', ssid: n.ssid ?? '', rssi: num(n.rssi), staClients: num(n.sta_clients),
+    apRunning: !!n.ap_running, httpRunning: !!n.http_running, espnowReady: !!n.espnow_ready,
+    pairingActive: !!n.pairing_active, remoteMac: n.remote_mac ?? '',
+    remoteRssi: num(n.remote_rssi), remoteSessionId: num(n.remote_session_id),
     ip: n.ip ?? '', channel: num(n.channel), remotePaired: !!n.remote_paired,
     remoteLinked: !!n.remote_linked, remoteMode: n.remote_mode ?? 'none', transportSource,
   }
 }
 
 // Keep configuration in wire units and spelling for both read and write.
-// Missing fields stay absent, particularly HTTP-only settings on USB.
-const settingsKeys = ['ovp_v', 'uvp_v', 'uvp_enabled', 'ocp_a', 'otp_c', 'remote_lease_ms',
+// Passwords are write-only. Older firmware may omit individual settings.
+const commonSettings = ['ovp_v', 'uvp_v', 'uvp_enabled', 'ocp_a', 'otp_c', 'remote_lease_ms',
   'buzzer_mute', 'allow_remote_enable', 'allow_remote_fault_clear', 'espnow_channel',
-  'remote_estop_lease_required', 'wifi_mode']
+  'wifi_mode', 'rotation', 'ap_ssid', 'sta_ssid']
+const settingsKeys = [...commonSettings, 'remote_estop_lease_required', 'has_ap_pass', 'has_sta_pass',
+  'otp_ext_c', 'ocp_debounce_ms', 'ovp_debounce_ms', 'uvp_debounce_ms', 'sensor_stale_timeout_ms',
+  'enable_min_interval_ms']
+const writableSettings = [...commonSettings, 'ap_pass', 'sta_pass']
+const wifiKeys = ['enabled', 'mode', 'ap_ssid', 'ap_pass', 'sta_ssid', 'sta_pass']
+const encoder = new TextEncoder()
 const calibrationKeys = ['shunt_gain', 'voltage_gain', 'current_offset_a', 'voltage_offset_v']
 function pick(obj, keys) {
   return Object.fromEntries(keys.filter(k => Object.hasOwn(obj, k)).map(k => [k, obj[k]]))
@@ -75,22 +109,39 @@ function pick(obj, keys) {
 export const normalizeSettings = raw => pick(raw.settings ?? raw, settingsKeys)
 export const normalizeCalibration = raw => pick(raw.calibration ?? raw, calibrationKeys)
 
-// Empty USB patches turn into reads. Non-finite numbers serialize as null and
-// can silently turn a multi-field update into a partial write on either transport.
-export function settingsPatch(patch, usb = false) {
-  const fields = normalizeSettings(patch)
-  delete fields.remote_estop_lease_required // read-only in REST v1
-  if (usb) delete fields.wifi_mode // USB uses the separate wifi command
-  const flags = ['uvp_enabled', 'buzzer_mute', 'allow_remote_enable', 'allow_remote_fault_clear']
+function validField(key, value) {
+  switch (key) {
+    case 'mode': case 'wifi_mode': return ['ap', 'sta', 'off'].includes(value)
+    case 'rotation': return value === 90 || value === 270
+    case 'enabled': case 'uvp_enabled': case 'buzzer_mute':
+    case 'allow_remote_enable': case 'allow_remote_fault_clear': return typeof value === 'boolean'
+    case 'remote_lease_ms': case 'espnow_channel': return Number.isInteger(value)
+    case 'ap_ssid': case 'sta_ssid': case 'ap_pass': case 'sta_pass': {
+      if (typeof value !== 'string') return false
+      const bytes = encoder.encode(value).length
+      if (key.endsWith('_pass')) return bytes === 0 || (bytes >= 8 && bytes <= 64)
+      return bytes <= 32 && (key === 'sta_ssid' || bytes > 0)
+    }
+    default: return Number.isFinite(value)
+  }
+}
+
+// Empty USB patches turn into reads. Validate before JSON turns non-finite numbers into null.
+function validatedPatch(input, keys) {
+  const fields = pick(input ?? {}, keys)
   if (!Object.keys(fields).length) throw new Error('缺少可写设置')
   for (const [key, value] of Object.entries(fields)) {
-    const valid = key === 'wifi_mode' ? ['ap', 'sta', 'off'].includes(value)
-      : flags.includes(key) ? typeof value === 'boolean'
-      : ['remote_lease_ms', 'espnow_channel'].includes(key) ? Number.isInteger(value)
-      : Number.isFinite(value)
-    if (!valid) throw new Error('无效设置 ' + key)
+    if (!validField(key, value)) throw new Error('无效设置 ' + key)
   }
   return fields
+}
+
+export function settingsPatch(patch, usb = false) {
+  return validatedPatch(patch?.settings ?? patch, writableSettings)
+}
+
+export function wifiConfigPatch(cfg) {
+  return validatedPatch(cfg, wifiKeys)
 }
 
 export function calibrationPatch(cal) {

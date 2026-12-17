@@ -2,7 +2,7 @@ import { icon } from './icons.js'
 import { initAppearance, toggleTheme } from './appearance.js'
 import { initBg } from './bg.js'
 import { SerialTransport } from './transport-serial.js'
-import { HttpTransport } from './transport-http.js'
+import { HttpTransport, defaultDeviceIp, detectMixedContent, loadRecentIps, saveRecentIp } from './transport-http.js'
 import { DemoTransport, DEMO_SCENARIOS } from './demo-sim.js'
 import { FAULT_CODE_LABELS } from './protocol.js'
 import { ScopeController, ScopeRingBuffer } from './scope-engine.js'
@@ -13,6 +13,7 @@ const mode = $('#transport-select'), interval = $('#interval-select'), ip = $('#
 const connect = $('#connect-btn'), stop = $('#global-stop'), modal = $('#modal-root')
 const nav = [...document.querySelectorAll('.nav-item')]
 const prefKey = 'studio.connection.v1'
+const previewCommand = $('#mixed-content-banner code').textContent
 const transports = {usb: SerialTransport, demo: DemoTransport, http: HttpTransport}
 function preferences() {
   let saved
@@ -37,6 +38,10 @@ export class AppStore {
   flashing = false
 
   constructor() {
+    this.resetSessionData()
+    this.setRecentIps(loadRecentIps())
+    const address = defaultDeviceIp(globalThis.location)
+    if (address !== ip.placeholder) ip.value = address
     interval.value = this.prefs.intervalMs
     this.pages = mountPages(this, ScopeController)
     this.scope = this.pages.scope
@@ -128,13 +133,29 @@ export class AppStore {
     this.notify('正在紧急关断输出', 'warn')
   }
 
+  setRecentIps(addresses) {
+    this.recentIps = [...new Set([...addresses, '192.168.4.1'])]
+    $('#recent-ips').replaceChildren(...this.recentIps.map(address => new Option(address, address)))
+  }
+  getMixedContentState() {
+    let message = null
+    if (mode.value === 'http') {
+      try { message = detectMixedContent(ip.value || ip.placeholder) }
+      catch { /* Incomplete addresses are validated on connect. */ }
+    }
+    return {blocked: !!message, command: previewCommand, message}
+  }
   sync() {
     const demo = this.online && mode.value === 'demo'
     const status = this.online ? '已连接' : this.busy ? '处理中' : this.retry ? '等待重连' : '未连接'
     mode.disabled = ip.disabled = this.busy || this.online
     interval.disabled = this.busy
     ip.hidden = mode.value !== 'http'
-    connect.disabled = this.busy || (this.flashing && mode.value === 'usb')
+    const {blocked, message} = this.getMixedContentState()
+    $('#mixed-content-banner').hidden = !blocked
+    $('#mixed-content-msg').textContent = message ?? ''
+    $('[data-action=switch-usb]').disabled = mode.disabled
+    connect.disabled = this.busy || (blocked && !this.online && !this.retry) || (this.flashing && mode.value === 'usb')
     connect.textContent = this.online ? '断开' : this.retry ? '取消重连' : '连接'
     stop.disabled = !this.link || !(this.online || this.latest)
     $('#connection-dot').className = 'connection-dot' + (this.online ? ' online' : this.busy || this.retry ? ' pending' : '')
@@ -152,6 +173,48 @@ export class AppStore {
       this.frame = null
       this.pages.render(this.page, this.latest)
     })
+  }
+  resetSessionData() {
+    this.waveformEnvelope = []
+    this.waveformMeta = null
+    this.waveformSource = 'live'
+    this.diagnostics = null
+    this.diagnosticsError = null
+    this.diagnosticsBusy = false
+    this.nextDiagnostics = 0
+    clearTimeout(this.diagnosticsTimer)
+  }
+  receiveWaveform(points, meta) {
+    this.waveformEnvelope = points
+    this.waveformMeta = meta
+    this.waveformSource = points.length ? 'envelope' : 'live'
+    this.pages.waveform?.(points, meta)
+  }
+  async refreshDiagnostics(force = false) {
+    clearTimeout(this.diagnosticsTimer)
+    const link = this.link
+    if (!this.online || this.page !== 'calibrate' || this.diagnosticsBusy) return
+    const now = performance.now()
+    if (force || now >= this.nextDiagnostics) {
+      this.diagnosticsBusy = true
+      this.nextDiagnostics = now + 1000
+      try {
+        const diagnostics = await link.getDiagnostics()
+        if (link !== this.link) return
+        this.diagnostics = diagnostics
+        this.diagnosticsError = null
+      } catch (error) {
+        if (link !== this.link) return
+        // Older firmware can reject or ignore this optional command.
+        this.diagnosticsError = error.message || String(error)
+      } finally {
+        if (link === this.link) this.diagnosticsBusy = false
+      }
+      this.refresh()
+    }
+    if (this.online && this.page === 'calibrate') {
+      this.diagnosticsTimer = setTimeout(() => this.refreshDiagnostics(), Math.max(0, this.nextDiagnostics - performance.now()))
+    }
   }
   receive(point) {
     const prev = this.latest
@@ -188,6 +251,7 @@ export class AppStore {
     this.busy = true
     this.frames = 0
     this.latest = null
+    this.resetSessionData()
     $('#error-report').hidden = true
     let failures = 0, reconnectPort = port
     const active = () => this.link === link
@@ -204,6 +268,9 @@ export class AppStore {
         failures = 0
         this.receive(point)
       },
+      onWaveform: (points, meta) => {
+        if (active()) this.receiveWaveform(points, meta)
+      },
       onLine: this.pages.line,
       onText: line => this.pages.line('rx', line),
       onDisconnect: error => lost(error).catch(this.fail),
@@ -218,14 +285,17 @@ export class AppStore {
       const initial = await link.connect({port, baseUrl: ip.value.trim() || ip.placeholder,
         intervalMs: this.prefs.intervalMs, scenario: this.scenario})
       reconnectPort = link.session?.port
+      if (kind === 'http') this.setRecentIps(saveRecentIp(link.session.origin))
       this.online = true
       this.settings = initial.settings ?? {}
       this.calibration = initial.calibration ?? {}
       this.pages.connected()
+      this.refreshDiagnostics()
       this.notify(mode.selectedOptions[0].text + ' 已连接')
     } catch (error) {
       await link.disconnect().catch(this.fail)
       this.link = this.latest = null
+      this.resetSessionData()
       if (error.name === 'NotFoundError') this.fail(error)
       else this.diagnose('LINK', '连接失败', error.message)
       if (retrying) this.scheduleRetry(port)
@@ -243,6 +313,7 @@ export class AppStore {
     this.online = false
     this.link = null
     this.latest = null
+    this.resetSessionData()
     this.pages.disconnected()
     this.sync()
     try {
@@ -299,6 +370,7 @@ export class AppStore {
   }
   navigate(page) {
     this.page = page
+    this.refreshDiagnostics()
     for (const el of nav) {
       const selected = el.dataset.page === page
       el.classList.toggle('active', selected)
@@ -329,7 +401,7 @@ export class AppStore {
       if (e.code === 'Space') {
         e.preventDefault()
         this.pages.togglePause()
-      } else if (/^[1-6]$/.test(e.key)) this.navigate(nav[+e.key - 1].dataset.page)
+      } else if (/^[1-9]$/.test(e.key) && +e.key <= nav.length) this.navigate(nav[+e.key - 1].dataset.page)
     }, true)
     mode.onchange = ip.oninput = () => { this.cancelRetry(); this.sync() }
     interval.onchange = () => this.configure({intervalMs: +interval.value}).catch(this.fail)
@@ -337,6 +409,13 @@ export class AppStore {
     stop.onclick = () => this.emergencyStop()
     $('#theme-toggle').onclick = toggleTheme
     $('[data-action=demo-off]').onclick = () => this.disconnect().catch(this.fail)
+    $('[data-action=copy-preview]').onclick = () => copyText(previewCommand)
+      .then(() => this.notify('本地启动命令已复制'), this.fail)
+    $('[data-action=switch-usb]').onclick = () => {
+      mode.value = 'usb'
+      mode.onchange()
+      connect.focus()
+    }
     $('[data-action=copy-error]').onclick = () => copyText(JSON.stringify(this.report, null, 2))
       .then(() => this.notify('诊断已复制'), this.fail)
     $('[data-action=export-error]').onclick = () => download('fault.json', this.report)
@@ -346,6 +425,7 @@ export class AppStore {
       const now = performance.now()
       $('#bottom-clock').textContent = new Date().toLocaleTimeString('zh-CN', {hour12:false})
       if (this.online) $('#link-rate').textContent = Math.round(this.frames * 1000 / (now - last)) + ' Hz'
+      if (this.page === 'wireless' && this.latest?.pairingActive) this.refresh()
       last = now
       this.frames = 0
     }

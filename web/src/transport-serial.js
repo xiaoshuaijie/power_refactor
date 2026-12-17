@@ -1,8 +1,17 @@
 import { JsonLineRpcClient, normalizeTelemetry, normalizeSettings, normalizeCalibration,
-  settingsPatch, calibrationPatch } from './protocol.js'
+  normalizeDiagnostics, settingsPatch, calibrationPatch, wifiConfigPatch, validateDisplayAction } from './protocol.js'
 
 const encoder = new TextEncoder()
 const offline = () => new Error('串口已断开')
+
+function commandLog(line) {
+  if (!line.includes('_pass"')) return line
+  const command = JSON.parse(line)
+  for (const key of ['ap_pass', 'sta_pass']) {
+    if (Object.hasOwn(command, key)) command[key] = '***'
+  }
+  return JSON.stringify(command)
+}
 
 export class SerialTransport {
   constructor({serialApi = globalThis.navigator?.serial, onTelemetry, onText, onLine, onDisconnect, timeoutMs} = {}) {
@@ -84,7 +93,7 @@ export class SerialTransport {
     return new Promise((resolve, reject) => {
       if (!s?.writer || s.closed) throw offline()
       const bytes = encoder.encode(line + '\n')
-      if (bytes.length > 257 || /[\r\n]/.test(line)) throw new Error('每条命令限单行 256 字节')
+      if (bytes.length > 385 || /[\r\n]/.test(line)) throw new Error('每条命令限单行 384 字节')
       if (priority) {
         // A subsequent stream-off must never displace a pending emergency stop.
         for (const job of s.queue.splice(0)) {
@@ -107,7 +116,7 @@ export class SerialTransport {
       }
       try {
         await s.writer.write(job.bytes)
-        this.onLine?.('tx', job.line)
+        this.onLine?.('tx', job.id ? commandLog(job.line) : job.line)
         job.resolve()
       } catch (error) {
         job.reject(error)
@@ -163,6 +172,7 @@ export class SerialTransport {
   }
   async getSettings() { return normalizeSettings(await this.request('settings')) }
   async getCalibration() { return normalizeCalibration(await this.request('calibrate')) }
+  async getDiagnostics() { return normalizeDiagnostics(await this.request('diagnostics')) }
   async updateSettings(patch) { return this.request('settings', settingsPatch(patch, true)) }
   async updateCalibration(cal) { return this.request('calibrate', calibrationPatch(cal)) }
   setOutput(enabled) { return this.request('output', {enabled}) }
@@ -175,8 +185,14 @@ export class SerialTransport {
     return result
   }
   setStreamInterval(intervalMs) { return this.request('stream', {mode: 'json', interval_ms: intervalMs}) }
-  setWifi(mode) { return this.request('wifi', {mode}) }
-  setPairing(enabled) { return this.request('pair', {enabled}) }
+  async configureWifi(cfg) { return this.request('wifi', wifiConfigPatch(cfg)) }
+  async setWifi(mode) { return this.configureWifi({mode}) }
+  async setPairing(enabled) { return this.request('pair', {enabled: !!enabled}) }
+  async forgetRemote() { return this.request('pair', {enabled: false, clear_peer: true}) }
+  async controlDisplay(action) {
+    validateDisplayAction(action)
+    return this.request('display', {action})
+  }
   sendBench(subcmd = 'status') { return this.sendRawLine('bench ' + subcmd) }
   sendRawLine(text) { return this.enqueue(this.session, text) }
 }

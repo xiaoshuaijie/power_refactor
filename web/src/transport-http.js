@@ -1,5 +1,8 @@
 import { checkResponse, normalizeTelemetry, normalizeSettings, normalizeCalibration,
-  settingsPatch, calibrationPatch } from './protocol.js'
+  normalizeDiagnostics, settingsPatch, calibrationPatch, wifiConfigPatch, validateDisplayAction } from './protocol.js'
+
+const recentKey = 'studio.http.ips.v1'
+const loopback = ['localhost', '127.0.0.1', '[::1]']
 
 function originFor(input) {
   const text = String(input ?? '').trim()
@@ -11,10 +14,48 @@ function originFor(input) {
   return url.origin
 }
 
+function deviceAddress(input) {
+  const url = new URL(originFor(input))
+  return url.protocol === 'http:' ? url.host : url.origin
+}
+
+export function loadRecentIps(storage) {
+  const ips = []
+  try {
+    const saved = JSON.parse((storage ?? globalThis.localStorage)?.getItem(recentKey))
+    if (!Array.isArray(saved)) return ips
+    for (const entry of saved) {
+      if (typeof entry !== 'string') continue
+      try {
+        const ip = deviceAddress(entry)
+        if (!ips.includes(ip)) ips.push(ip)
+        if (ips.length === 8) break
+      } catch { /* Ignore malformed history entries. */ }
+    }
+  } catch { /* Storage may be disabled or corrupt. */ }
+  return ips
+}
+
+export function saveRecentIp(ip, storage) {
+  const recent = loadRecentIps(storage)
+  const address = deviceAddress(ip)
+  const ips = [address, ...recent.filter(item => item !== address)].slice(0, 8)
+  try { (storage ?? globalThis.localStorage)?.setItem(recentKey, JSON.stringify(ips)) } catch {}
+  return ips
+}
+
+export function defaultDeviceIp(locationObj = globalThis.location, storage) {
+  if (locationObj?.protocol === 'http:' && (locationObj.host || locationObj.origin)) {
+    const url = new URL(originFor(locationObj.host || locationObj.origin))
+    if (!loopback.includes(url.hostname)) return url.host
+  }
+  return loadRecentIps(storage)[0] ?? '192.168.4.1'
+}
+
 export function detectMixedContent(baseUrl, locationProtocol = globalThis.location?.protocol) {
   const url = new URL(originFor(baseUrl))
   if (locationProtocol === 'https:' && url.protocol === 'http:' &&
-      !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
+      !loopback.includes(url.hostname)) {
     return 'Mixed Content：HTTPS 页面无法访问 HTTP 设备。请使用 USB Web Serial 或本地 HTTP 静态预览。'
   }
   return null
@@ -51,12 +92,28 @@ export class HttpTransport {
     Object.assign(this, {fetchImpl, pageOrigin, onTelemetry, onWaveform, onError, timeoutMs})
   }
 
-  async connect({baseUrl, intervalMs = 100} = {}) {
+  static async probe(baseUrl, {fetchImpl = globalThis.fetch?.bind(globalThis),
+                              pageOrigin = globalThis.location?.origin, timeoutMs = 2000} = {}) {
+    const probe = new HttpTransport({fetchImpl, pageOrigin, timeoutMs})
+    const {origin} = probe.startSession(baseUrl)
+    try {
+      return {ok: true, origin, status: await probe.getStatus()}
+    } finally {
+      await probe.disconnect()
+    }
+  }
+
+  startSession(baseUrl) {
     if (this.session) throw new Error('HTTP 已连接')
     const origin = originFor(baseUrl)
     const diagnostic = detectMixedContent(origin, this.pageOrigin?.split('/')[0])
     if (diagnostic) throw new Error(diagnostic)
-    const s = this.session = {origin, tracker: {}, active: new Set(), nextWave: 0, envelope: []}
+    this.session = {origin, tracker: {}, active: new Set(), nextWave: 0, envelope: []}
+    return this.session
+  }
+
+  async connect({baseUrl, intervalMs = 100} = {}) {
+    const s = this.startSession(baseUrl)
     try {
       const status = await this.getStatus()
       const raw = await this.request('settings')
@@ -108,10 +165,11 @@ export class HttpTransport {
       this.getStatus().catch(report).finally(() => { s.statusBusy = false })
     }
     if (this.onWaveform && performance.now() >= s.nextWave && !s.waveBusy) {
+      const tracker = s.tracker
       s.waveBusy = true
       s.nextWave = performance.now() + 500
       this.request('waveform').then(wave => {
-        if (s === this.session && (wave.seq == null || wave.seq !== s.waveSeq)) {
+        if (s === this.session && tracker === s.tracker && (wave.seq == null || wave.seq !== s.waveSeq)) {
           s.envelope = mergeWaveform(s.envelope, wave)
           this.onWaveform(s.envelope, {seq: wave.seq, bucketSpanMs: wave.bucket_span_ms})
           s.waveSeq = wave.seq
@@ -130,18 +188,37 @@ export class HttpTransport {
 
   async getStatus() {
     const s = this.session
+    const tracker = s?.tracker
     const raw = await this.request('status')
-    const status = normalizeTelemetry(raw, 'http', s.tracker)
-    if (s === this.session) this.onTelemetry?.(status)
+    const status = normalizeTelemetry(raw, 'http', tracker)
+    if (s === this.session && tracker === s.tracker) this.onTelemetry?.(status)
     return status
   }
   setOutput(enabled) { return this.request('output', 'PUT', {enabled}) }
   emergencyStop() { return this.setOutput(false) }
   clearFault() { return this.request('fault/clear', 'POST', {}) }
-  resetEnergy() { return this.request('energy/reset', 'POST', {}) }
+  async resetEnergy() {
+    const s = this.session
+    const result = await this.request('energy/reset', 'POST', {})
+    // Ignore pre-reset polls still in flight, including the open waveform bucket.
+    s.tracker = {}
+    s.envelope = []
+    s.waveSeq = undefined
+    s.nextWave = 0
+    if (this.session === s) this.onWaveform?.(s.envelope, null)
+    return result
+  }
   async getSettings() { return normalizeSettings(await this.request('settings')) }
   async getCalibration() { return normalizeCalibration(await this.request('settings')) }
+  async getDiagnostics() { return normalizeDiagnostics(await this.request('diagnostics')) }
   async updateSettings(patch) { return this.request('settings', 'PUT', settingsPatch(patch)) }
   async updateCalibration(cal) { return this.request('calibrate', 'POST', calibrationPatch(cal)) }
-  setWifi(mode) { return this.updateSettings({wifi_mode: mode}) }
+  async configureWifi(cfg) { return this.request('wifi', 'POST', wifiConfigPatch(cfg)) }
+  async setWifi(mode) { return this.configureWifi({mode}) }
+  async setPairing(enabled) { return this.request('remote/pair', 'POST', {enabled: !!enabled}) }
+  async forgetRemote() { return this.request('remote/pair', 'POST', {enabled: false, clear_peer: true}) }
+  async controlDisplay(action) {
+    validateDisplayAction(action)
+    return this.request('display', 'POST', {action})
+  }
 }

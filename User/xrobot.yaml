@@ -1,0 +1,17 @@
+modules:
+  - module: xiaoshuaijie/INA226
+    id: power_sensor
+    args:
+      - i2c: meter_i2c
+      - param:
+          i2c_addr: 64
+          shunt_resistor_uohm: 2000
+          sample_interval_ms: 10
+          i2c_timeout_ms: 50
+          data_topic_name: "ina226_data"
+          averaging: INA226::Averaging::AVG_4
+          bus_conv_time: INA226::ConversionTime::US_1100
+          shunt_conv_time: INA226::ConversionTime::US_1100
+          auto_init: false
+settings:
+  monitor_sleep_ms: 2

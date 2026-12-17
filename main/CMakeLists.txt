@@ -1,16 +1,59 @@
-idf_component_register(SRCS "main.cpp")
+idf_component_register(
+  SRCS
+    "main.cpp"
+    "../User/app_main.cpp"
+    "application/sensor_adapter.cpp"
+    "application/power_control.cpp"
+    "application/input_buzzer.cpp"
+    "application/settings_store.cpp"
+    "application/power_meter_app.cpp"
+    "application/ui/strip_canvas.cpp"
+    "application/ui/ui_manager.cpp"
+    "application/comms/usb_console.cpp"
+    "application/comms/net_service.cpp"
+  INCLUDE_DIRS
+    "."
+    "application"
+    "../User"
+)
 
-set(LIBXR_SYSTEM freertos)
-set(LIBXR_DRIVER esp)
 # ESP-IDF's project() wrapper leaves this flag set for nested projects.
 # Keep Eigen in library mode so it doesn't build host tests or Fortran BLAS.
 set(PROJECT_IS_TOP_LEVEL OFF)
-add_subdirectory("../libxr" "${CMAKE_CURRENT_BINARY_DIR}/libxr")
 
-# LibXR includes FreeRTOS headers without the freertos/ prefix.
-idf_component_get_property(freertos_include freertos ORIG_INCLUDE_PATH)
-target_include_directories(xr PUBLIC "${freertos_include}")
-target_link_libraries(xr PUBLIC
-    idf::freertos idf::esp_timer idf::esp_adc idf::esp_driver_gpio
-    idf::esp_driver_ledc idf::esp_driver_spi idf::esp_wifi idf::nvs_flash)
-target_link_libraries(${COMPONENT_LIB} PRIVATE xr)
+# Cross-check Kconfig board variant against the selected User/xrobot_main.hpp config.
+set(_pm_xrobot_header "${CMAKE_CURRENT_LIST_DIR}/../User/xrobot_main.hpp")
+if(EXISTS "${_pm_xrobot_header}")
+  file(STRINGS "${_pm_xrobot_header}" _pm_xrobot_cfg_lines
+       REGEX "^// xrobot: config \"([^\"]+)\"$")
+  set(_pm_xrobot_cfg "")
+  if(_pm_xrobot_cfg_lines)
+    list(GET _pm_xrobot_cfg_lines 0 _pm_cfg_line)
+    if(_pm_cfg_line MATCHES "^// xrobot: config \"([^\"]+)\"$")
+      set(_pm_xrobot_cfg "${CMAKE_MATCH_1}")
+    endif()
+  endif()
+
+  if(CONFIG_POWER_METER_BOARD_PRO)
+    if(NOT _pm_xrobot_cfg MATCHES "(^|/)pro\\.yaml$")
+      message(
+        FATAL_ERROR
+          "[PowerSample] Board variant mismatch: CONFIG_POWER_METER_BOARD_PRO=y requires "
+          "User/xrobot_main.hpp generated from User/Config/pro.yaml (found '${_pm_xrobot_cfg}'). "
+          "Run `xrobot gen -c User/Config/pro.yaml` before building."
+      )
+    endif()
+  else()
+    if(_pm_xrobot_cfg MATCHES "(^|/)pro\\.yaml$")
+      message(
+        FATAL_ERROR
+          "[PowerSample] Board variant mismatch: CONFIG_POWER_METER_BOARD_NORMAL=y cannot build "
+          "with User/Config/pro.yaml. Run `xrobot gen -c User/Config/normal.yaml` before building."
+      )
+    endif()
+  endif()
+endif()
+
+# Enable official XRobot integration (Modules/CMakeLists.txt + freshness check).
+set(XROBOT_MODULES_DIR "${CMAKE_CURRENT_LIST_DIR}/../Modules")
+include("${CMAKE_CURRENT_LIST_DIR}/../libxr/cmake/esp32.cmake")

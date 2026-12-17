@@ -1,4 +1,5 @@
-import {checkResponse, normalizeCalibration, normalizeSettings, normalizeTelemetry} from './protocol.js'
+import {checkResponse, normalizeCalibration, normalizeDiagnostics, normalizeTelemetry,
+  settingsPatch, validateDisplayAction, wifiConfigPatch} from './protocol.js'
 import {validateCalibration} from './calibration.js'
 
 export const DEMO_SCENARIOS = Object.freeze({
@@ -9,6 +10,7 @@ export const DEMO_SCENARIOS = Object.freeze({
 })
 
 const stepMs = 20
+const normalMode = 1, diagnosticMode = 2, pageCount = 5
 const ok = () => ({result: 'OK'})
 const reject = result => checkResponse({result})
 
@@ -43,11 +45,24 @@ export class DemoTransport {
       ovp_v: 60, uvp_v: 0, uvp_enabled: false, ocp_a: 40, otp_c: 85, remote_lease_ms: 1500,
       buzzer_mute: false, allow_remote_enable: true, allow_remote_fault_clear: false,
       espnow_channel: 1, remote_estop_lease_required: false, wifi_mode: 'off',
+      rotation: 90, ap_ssid: 'PowerMeter', sta_ssid: '', has_ap_pass: true, has_sta_pass: false,
+      otp_ext_c: 80, ocp_debounce_ms: 0, ovp_debounce_ms: 0, uvp_debounce_ms: 50,
+      sensor_stale_timeout_ms: 250, enable_min_interval_ms: 300,
     }
     this.calibration = {shunt_gain: 1, voltage_gain: 1, current_offset_a: 0, voltage_offset_v: 0}
     this.device = {
       board: 'pro', valid: true, ts_ms: 0, seq: 0, hz: 50, die_temp_c: 26, mah: 0, mwh: 0,
       state: 'ON', output_enabled: true, enable_epoch: 1, source: 'local_ui', fault: 'NONE',
+      sensor: 'INA228', sensor_online: true, poll_hz: 500, valid_samples: 1,
+      on_duration_ms: 0, active_runtime_ms: 0, wifi: 'off', mac: 'AA:BB:CC:DD:EE:01',
+      pairing_active: false, remote_paired: false, remote_linked: false, remote_mode: 'none',
+      remote_mac: '', remote_rssi: 0, remote_session_id: 0,
+      remote_lease_active: false, remote_lease_remaining_ms: 0,
+    }
+    this.display = {
+      ready: true, mode: normalMode, page: 0, fps: 25, frame_ms: 40, reset_reason: 1,
+      ui_stack_free: 4096, input_stack_free: 2048, left_clicks: 0, right_clicks: 0,
+      errors: 0, last_error: 0, failed_y: -1, low_mask: 0, low_samples: [0, 0, 0, 0],
     }
     this.tracker = {}
     this.startMs = 0
@@ -94,13 +109,20 @@ export class DemoTransport {
     const v = volts * c.voltage_gain + c.voltage_offset_v
     const p = v * i
     if (dt) {
+      d.active_runtime_ms += dt
+      d.valid_samples += dt * d.hz / 1000
       d.mah += (d.i_a + i) * dt / 7200
       d.mwh += (d.p_w + p) * dt / 7200
       d.die_temp_c += (26 + 0.035 * amps * volts - d.die_temp_c) * (1 - Math.exp(-dt / 8000))
     }
-    Object.assign(d, {i_a: i, v_v: v, p_w: p, buzzer_muted: s.buzzer_mute,
-      wifi: s.wifi_mode, channel: s.espnow_channel, ip: s.wifi_mode === 'off' ? '' : '192.168.4.1'})
+    const ap = d.wifi === 'ap', sta = d.wifi === 'sta' && !!s.sta_ssid
+    if (d.ts_ms >= this.pairingDeadline) d.pairing_active = false
+    Object.assign(d, {i_a: i, v_v: v, p_w: p, shunt_v: i * 0.0005, buzzer_muted: s.buzzer_mute,
+      rotation: s.rotation, channel: s.espnow_channel, ip: ap ? '192.168.4.1' : sta ? '192.168.1.42' : '',
+      ssid: ap ? s.ap_ssid : sta ? s.sta_ssid : '', rssi: sta ? -48 : 0, sta_clients: ap ? 1 : 0,
+      ap_running: ap, http_running: ap || sta, espnow_ready: d.wifi !== 'off' || d.pairing_active || d.remote_linked})
     this.protect(dt)
+    d.on_duration_ms = d.output_enabled ? d.on_duration_ms + dt : 0
     this.status = normalizeTelemetry(d, 'demo', this.tracker)
     if (report || this.justTripped) this.onTelemetry?.(this.status)
     return this.status
@@ -122,7 +144,7 @@ export class DemoTransport {
       return
     }
     for (const [fault, active, peak, threshold] of limits) {
-      if (!active || (fault === 'UNDER_VOLTAGE' && this.underMs < 50)) continue
+      if (!active || (fault === 'UNDER_VOLTAGE' && this.underMs < s.uvp_debounce_ms)) continue
       this.justTripped = true
       d.enable_epoch++
       Object.assign(d, {state: 'FAULT_LATCHED', output_enabled: false, source: 'protection',
@@ -134,6 +156,11 @@ export class DemoTransport {
   async getStatus() { return this.status }
   async getSettings() { return {...this.settings} }
   async getCalibration() { return {...this.calibration} }
+  async getDiagnostics() {
+    const uptime_ms = this.device.ts_ms
+    return normalizeDiagnostics({...this.display, uptime_ms, rotation: this.settings.rotation,
+      frames: Math.floor(uptime_ms / this.display.frame_ms)})
+  }
   async setOutput(enabled) {
     const d = this.device
     if (typeof enabled !== 'boolean') reject('INVALID_ARG')
@@ -161,19 +188,26 @@ export class DemoTransport {
     return ok()
   }
   async resetEnergy() {
-    this.device.mah = this.device.mwh = 0
+    this.device.mah = this.device.mwh = this.device.active_runtime_ms = 0
     this.tracker = {}
     this.sample(0)
     return ok()
   }
   async updateSettings(patch) {
-    const fields = normalizeSettings(patch)
-    if (!Object.keys(fields).length || Object.keys(fields).some(k => typeof fields[k] !== typeof this.settings[k])) {
-      reject('INVALID_ARG')
-    }
+    let fields
+    try { fields = settingsPatch(patch) } catch { reject('INVALID_ARG') }
+    return this.applySettings(fields)
+  }
+  applySettings({ap_pass, sta_pass, ...fields}, enabled) {
     if ('uvp_v' in fields) fields.uvp_enabled ??= fields.uvp_v > 0
     const next = {...this.settings, ...fields}
     if (!validSettings(next)) reject('INVALID_ARG')
+    if (ap_pass !== undefined) next.has_ap_pass = !!ap_pass
+    if (sta_pass !== undefined) next.has_sta_pass = !!sta_pass
+    if (enabled !== undefined || fields.wifi_mode !== undefined) {
+      const mode = next.wifi_mode === 'off' ? 'ap' : next.wifi_mode
+      this.device.wifi = enabled === false || fields.wifi_mode === 'off' ? 'off' : mode
+    }
     this.settings = next
     this.sample(0)
     return ok()
@@ -186,10 +220,41 @@ export class DemoTransport {
     this.sample(0)
     return ok()
   }
-  setWifi(mode) { return this.updateSettings({wifi_mode: mode}) }
+  async configureWifi(cfg) {
+    const {enabled, mode, ...fields} = wifiConfigPatch(cfg)
+    if (mode !== undefined) fields.wifi_mode = mode
+    return this.applySettings(fields, enabled)
+  }
+  async setWifi(mode) { return this.configureWifi({mode}) }
   async setPairing(enabled) {
-    this.device.remote_paired = this.device.remote_linked = enabled
-    this.device.remote_mode = enabled ? 'portable' : 'none'
+    this.device.pairing_active = !!enabled
+    this.pairingDeadline = this.device.ts_ms + 30000
+    // Simulate a nearby portable remote. Closing the window keeps the peer.
+    if (enabled) Object.assign(this.device, {remote_paired: true, remote_linked: true,
+      remote_mode: 'portable', remote_mac: 'AA:BB:CC:DD:EE:02', remote_rssi: -42, remote_session_id: 1})
+    this.sample(0)
+    return ok()
+  }
+  async forgetRemote() {
+    Object.assign(this.device, {remote_paired: false, remote_linked: false, remote_mode: 'none',
+      remote_mac: '', remote_rssi: 0, remote_session_id: 0})
+    return this.setPairing(false)
+  }
+  async controlDisplay(action) {
+    validateDisplayAction(action)
+    const display = this.display
+    switch (action) {
+      case 'prev': case 'next':
+        if (display.mode === diagnosticMode) display.mode = normalMode
+        else display.page = (display.page + (action === 'next' ? 1 : -1) + pageCount) % pageCount
+        break
+      case 'rotate': this.settings.rotation = this.settings.rotation === 90 ? 270 : 90; break
+      case 'diag_on': display.mode = diagnosticMode; break
+      case 'diag_off': display.mode = normalMode; break
+      case 'diag_toggle': display.mode = display.mode === diagnosticMode ? normalMode : diagnosticMode; break
+      case 'reinit': Object.assign(display, {ready: true, last_error: 0, failed_y: -1}); break
+      case 'beep': this.onText?.('[Demo] 蜂鸣器提示音'); break
+    }
     this.sample(0)
     return ok()
   }

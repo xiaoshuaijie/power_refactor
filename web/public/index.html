@@ -32,7 +32,8 @@
         <option value="100">100ms</option>
         <option value="200">200ms</option>
       </select>
-      <input id="device-ip" aria-label="设备 IP 地址" placeholder="192.168.4.1" autocomplete="off" spellcheck="false" hidden>
+      <input id="device-ip" list="recent-ips" aria-label="设备 IP 地址" placeholder="192.168.4.1" autocomplete="off" spellcheck="false" hidden>
+      <datalist id="recent-ips"></datalist>
       <button id="connect-btn" class="f-btn primary">连接</button>
     </div>
     <div class="link-info">
@@ -50,6 +51,7 @@
       <button class="nav-item active" data-page="overview" aria-label="运行总览" aria-current="page"></button>
       <button class="nav-item" data-page="scope" aria-label="波形监控"></button>
       <button class="nav-item" data-page="control" aria-label="输出与保护"></button>
+      <button class="nav-item" data-page="wireless" aria-label="无线与遥控"></button>
       <button class="nav-item" data-page="calibrate" aria-label="校准与诊断"></button>
       <button class="nav-item" data-page="flash" aria-label="固件与开机动画"></button>
       <button class="nav-item" data-page="settings" aria-label="连接与外观"></button>
@@ -59,6 +61,17 @@
     <span class="demo-label">DEMO</span>离线演示 · 数据由本机模拟，未连接设备
     <button data-action="demo-off">退出演示</button>
   </div>
+  <section id="mixed-content-banner" role="status" hidden>
+    <div>
+      <span id="mixed-content-msg"></span>
+      <code>python -m http.server 8175 --bind 127.0.0.1 --directory web/public</code>
+      在项目根目录运行后，打开 <a href="http://127.0.0.1:8175/" target="_blank" rel="noopener">http://127.0.0.1:8175/</a>
+    </div>
+    <div class="toolbar">
+      <button class="f-btn" data-action="copy-preview">复制本地启动命令</button>
+      <button class="f-btn" data-action="switch-usb">改用 USB 串口</button>
+    </div>
+  </section>
   <section id="error-report" role="alert" aria-label="故障诊断" hidden>
     <details open>
       <summary class="error-report-heading">

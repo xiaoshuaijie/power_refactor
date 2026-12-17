@@ -2952,6 +2952,7 @@ var ICONS = Object.freeze({
   overview: paths.home,
   scope: paths.waveform,
   control: paths.shield,
+  wireless: paths.wifi,
   calibrate: paths.terminal,
   flash: paths.zap
 });
@@ -3289,6 +3290,33 @@ var FAULT_CODE_LABELS = Object.freeze({
 });
 var faults = Object.keys(FAULT_CODE_LABELS);
 var num = (value, fallback = 0) => Number.isFinite(value) ? value : fallback;
+var DISPLAY_ACTIONS = Object.freeze(["prev", "next", "rotate", "diag_on", "diag_off", "diag_toggle", "reinit", "beep"]);
+function validateDisplayAction(action2) {
+  if (!DISPLAY_ACTIONS.includes(action2)) throw new Error("\u65E0\u6548\u7684\u5C4F\u5E55\u64CD\u4F5C\uFF0C\u8BF7\u9009\u62E9\uFF1A" + DISPLAY_ACTIONS.join("\u3001"));
+  return action2;
+}
+function normalizeDiagnostics(raw = {}) {
+  return {
+    uptimeMs: num(raw.uptime_ms),
+    ready: !!raw.ready,
+    mode: num(raw.mode),
+    page: num(raw.page),
+    fps: num(raw.fps),
+    frameMs: num(raw.frame_ms),
+    frames: num(raw.frames),
+    errors: num(raw.errors),
+    lastError: num(raw.last_error),
+    failedY: num(raw.failed_y, -1),
+    resetReason: num(raw.reset_reason),
+    leftClicks: num(raw.left_clicks),
+    rightClicks: num(raw.right_clicks),
+    uiStackFree: num(raw.ui_stack_free),
+    inputStackFree: num(raw.input_stack_free),
+    lowMask: num(raw.low_mask),
+    lowSamples: Array.from({ length: 4 }, (_, i) => num(raw.low_samples?.[i])),
+    rotation: raw.rotation === 270 ? 270 : 90
+  };
+}
 function normalizeTelemetry(raw, transportSource = "usb", prevTracker = {}, now = () => performance.now()) {
   const p = raw.power ?? raw;
   const m = raw.meter ?? raw;
@@ -3310,7 +3338,7 @@ function normalizeTelemetry(raw, transportSource = "usb", prevTracker = {}, now 
   Object.assign(tracker, peaks);
   const hasDieTemp = m.has_die_temp !== false && Number.isFinite(m.die_temp_c);
   return {
-    tsMs: Number.isFinite(ts) ? ts : now(),
+    tsMs: Number.isFinite(ts) ? ts : num(now()),
     seq: num(m.seq),
     valid,
     board: raw.board ?? "unknown",
@@ -3327,6 +3355,14 @@ function normalizeTelemetry(raw, transportSource = "usb", prevTracker = {}, now 
     buzzerMuted: !!p.buzzer_muted,
     remoteLeaseActive: !!p.remote_lease_active,
     remoteLeaseRemainingMs: num(p.remote_lease_remaining_ms),
+    sensor: m.sensor ?? "NONE",
+    sensorOnline: !!(p.sensor_online ?? m.sensor_online ?? valid),
+    shuntVoltageV: num(m.shunt_voltage_v ?? m.shunt_v),
+    onDurationMs: num(p.on_duration_ms ?? raw.on_duration_ms),
+    activeRuntimeMs: num(m.active_runtime_ms ?? raw.active_runtime_ms),
+    pollHz: num(m.poll_hz ?? raw.poll_hz),
+    validSamples: num(m.valid_samples ?? raw.valid_samples),
+    rotation: raw.rotation === 270 || p.rotation === 270 ? 270 : 90,
     voltageV: num(v),
     currentA: num(i),
     powerW: num(w),
@@ -3339,6 +3375,17 @@ function normalizeTelemetry(raw, transportSource = "usb", prevTracker = {}, now 
     ...peaks,
     wifiEnabled: n.wifi_enabled ?? wifiMode !== "off",
     wifiMode,
+    mac: n.mac ?? "",
+    ssid: n.ssid ?? "",
+    rssi: num(n.rssi),
+    staClients: num(n.sta_clients),
+    apRunning: !!n.ap_running,
+    httpRunning: !!n.http_running,
+    espnowReady: !!n.espnow_ready,
+    pairingActive: !!n.pairing_active,
+    remoteMac: n.remote_mac ?? "",
+    remoteRssi: num(n.remote_rssi),
+    remoteSessionId: num(n.remote_session_id),
     ip: n.ip ?? "",
     channel: num(n.channel),
     remotePaired: !!n.remote_paired,
@@ -3347,7 +3394,7 @@ function normalizeTelemetry(raw, transportSource = "usb", prevTracker = {}, now 
     transportSource
   };
 }
-var settingsKeys = [
+var commonSettings = [
   "ovp_v",
   "uvp_v",
   "uvp_enabled",
@@ -3358,26 +3405,74 @@ var settingsKeys = [
   "allow_remote_enable",
   "allow_remote_fault_clear",
   "espnow_channel",
-  "remote_estop_lease_required",
-  "wifi_mode"
+  "wifi_mode",
+  "rotation",
+  "ap_ssid",
+  "sta_ssid"
 ];
+var settingsKeys = [
+  ...commonSettings,
+  "remote_estop_lease_required",
+  "has_ap_pass",
+  "has_sta_pass",
+  "otp_ext_c",
+  "ocp_debounce_ms",
+  "ovp_debounce_ms",
+  "uvp_debounce_ms",
+  "sensor_stale_timeout_ms",
+  "enable_min_interval_ms"
+];
+var writableSettings = [...commonSettings, "ap_pass", "sta_pass"];
+var wifiKeys = ["enabled", "mode", "ap_ssid", "ap_pass", "sta_ssid", "sta_pass"];
+var encoder = new TextEncoder();
 var calibrationKeys = ["shunt_gain", "voltage_gain", "current_offset_a", "voltage_offset_v"];
 function pick(obj, keys) {
   return Object.fromEntries(keys.filter((k) => Object.hasOwn(obj, k)).map((k) => [k, obj[k]]));
 }
 var normalizeSettings = (raw) => pick(raw.settings ?? raw, settingsKeys);
 var normalizeCalibration = (raw) => pick(raw.calibration ?? raw, calibrationKeys);
-function settingsPatch(patch, usb = false) {
-  const fields3 = normalizeSettings(patch);
-  delete fields3.remote_estop_lease_required;
-  if (usb) delete fields3.wifi_mode;
-  const flags = ["uvp_enabled", "buzzer_mute", "allow_remote_enable", "allow_remote_fault_clear"];
+function validField(key, value) {
+  switch (key) {
+    case "mode":
+    case "wifi_mode":
+      return ["ap", "sta", "off"].includes(value);
+    case "rotation":
+      return value === 90 || value === 270;
+    case "enabled":
+    case "uvp_enabled":
+    case "buzzer_mute":
+    case "allow_remote_enable":
+    case "allow_remote_fault_clear":
+      return typeof value === "boolean";
+    case "remote_lease_ms":
+    case "espnow_channel":
+      return Number.isInteger(value);
+    case "ap_ssid":
+    case "sta_ssid":
+    case "ap_pass":
+    case "sta_pass": {
+      if (typeof value !== "string") return false;
+      const bytes = encoder.encode(value).length;
+      if (key.endsWith("_pass")) return bytes === 0 || bytes >= 8 && bytes <= 64;
+      return bytes <= 32 && (key === "sta_ssid" || bytes > 0);
+    }
+    default:
+      return Number.isFinite(value);
+  }
+}
+function validatedPatch(input, keys) {
+  const fields3 = pick(input ?? {}, keys);
   if (!Object.keys(fields3).length) throw new Error("\u7F3A\u5C11\u53EF\u5199\u8BBE\u7F6E");
   for (const [key, value] of Object.entries(fields3)) {
-    const valid = key === "wifi_mode" ? ["ap", "sta", "off"].includes(value) : flags.includes(key) ? typeof value === "boolean" : ["remote_lease_ms", "espnow_channel"].includes(key) ? Number.isInteger(value) : Number.isFinite(value);
-    if (!valid) throw new Error("\u65E0\u6548\u8BBE\u7F6E " + key);
+    if (!validField(key, value)) throw new Error("\u65E0\u6548\u8BBE\u7F6E " + key);
   }
   return fields3;
+}
+function settingsPatch(patch, usb = false) {
+  return validatedPatch(patch?.settings ?? patch, writableSettings);
+}
+function wifiConfigPatch(cfg) {
+  return validatedPatch(cfg, wifiKeys);
 }
 function calibrationPatch(cal) {
   const fields3 = normalizeCalibration(cal);
@@ -3452,8 +3547,16 @@ var JsonLineRpcClient = class {
 };
 
 // src/transport-serial.js
-var encoder = new TextEncoder();
+var encoder2 = new TextEncoder();
 var offline = () => new Error("\u4E32\u53E3\u5DF2\u65AD\u5F00");
+function commandLog(line) {
+  if (!line.includes('_pass"')) return line;
+  const command = JSON.parse(line);
+  for (const key of ["ap_pass", "sta_pass"]) {
+    if (Object.hasOwn(command, key)) command[key] = "***";
+  }
+  return JSON.stringify(command);
+}
 var SerialTransport = class {
   constructor({ serialApi = globalThis.navigator?.serial, onTelemetry, onText, onLine, onDisconnect, timeoutMs } = {}) {
     Object.assign(this, { serialApi, onTelemetry, onText, onLine, onDisconnect, timeoutMs });
@@ -3534,8 +3637,8 @@ var SerialTransport = class {
   enqueue(s, line, { priority, id } = {}) {
     return new Promise((resolve, reject2) => {
       if (!s?.writer || s.closed) throw offline();
-      const bytes = encoder.encode(line + "\n");
-      if (bytes.length > 257 || /[\r\n]/.test(line)) throw new Error("\u6BCF\u6761\u547D\u4EE4\u9650\u5355\u884C 256 \u5B57\u8282");
+      const bytes = encoder2.encode(line + "\n");
+      if (bytes.length > 385 || /[\r\n]/.test(line)) throw new Error("\u6BCF\u6761\u547D\u4EE4\u9650\u5355\u884C 384 \u5B57\u8282");
       if (priority) {
         for (const job of s.queue.splice(0)) {
           if (job.priority) s.queue.push(job);
@@ -3556,7 +3659,7 @@ var SerialTransport = class {
       }
       try {
         await s.writer.write(job.bytes);
-        this.onLine?.("tx", job.line);
+        this.onLine?.("tx", job.id ? commandLog(job.line) : job.line);
         job.resolve();
       } catch (error) {
         job.reject(error);
@@ -3619,6 +3722,9 @@ var SerialTransport = class {
   async getCalibration() {
     return normalizeCalibration(await this.request("calibrate"));
   }
+  async getDiagnostics() {
+    return normalizeDiagnostics(await this.request("diagnostics"));
+  }
   async updateSettings(patch) {
     return this.request("settings", settingsPatch(patch, true));
   }
@@ -3643,11 +3749,21 @@ var SerialTransport = class {
   setStreamInterval(intervalMs) {
     return this.request("stream", { mode: "json", interval_ms: intervalMs });
   }
-  setWifi(mode2) {
-    return this.request("wifi", { mode: mode2 });
+  async configureWifi(cfg) {
+    return this.request("wifi", wifiConfigPatch(cfg));
   }
-  setPairing(enabled) {
-    return this.request("pair", { enabled });
+  async setWifi(mode2) {
+    return this.configureWifi({ mode: mode2 });
+  }
+  async setPairing(enabled) {
+    return this.request("pair", { enabled: !!enabled });
+  }
+  async forgetRemote() {
+    return this.request("pair", { enabled: false, clear_peer: true });
+  }
+  async controlDisplay(action2) {
+    validateDisplayAction(action2);
+    return this.request("display", { action: action2 });
   }
   sendBench(subcmd = "status") {
     return this.sendRawLine("bench " + subcmd);
@@ -3658,6 +3774,8 @@ var SerialTransport = class {
 };
 
 // src/transport-http.js
+var recentKey = "studio.http.ips.v1";
+var loopback = ["localhost", "127.0.0.1", "[::1]"];
 function originFor(input) {
   const text = String(input ?? "").trim();
   if (!text || /[\s\\]/.test(text)) throw new Error("\u8BBE\u5907\u5730\u5740\u65E0\u6548");
@@ -3667,9 +3785,48 @@ function originFor(input) {
   }
   return url.origin;
 }
+function deviceAddress(input) {
+  const url = new URL(originFor(input));
+  return url.protocol === "http:" ? url.host : url.origin;
+}
+function loadRecentIps(storage) {
+  const ips = [];
+  try {
+    const saved = JSON.parse((storage ?? globalThis.localStorage)?.getItem(recentKey));
+    if (!Array.isArray(saved)) return ips;
+    for (const entry of saved) {
+      if (typeof entry !== "string") continue;
+      try {
+        const ip2 = deviceAddress(entry);
+        if (!ips.includes(ip2)) ips.push(ip2);
+        if (ips.length === 8) break;
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return ips;
+}
+function saveRecentIp(ip2, storage) {
+  const recent = loadRecentIps(storage);
+  const address2 = deviceAddress(ip2);
+  const ips = [address2, ...recent.filter((item) => item !== address2)].slice(0, 8);
+  try {
+    (storage ?? globalThis.localStorage)?.setItem(recentKey, JSON.stringify(ips));
+  } catch {
+  }
+  return ips;
+}
+function defaultDeviceIp(locationObj = globalThis.location, storage) {
+  if (locationObj?.protocol === "http:" && (locationObj.host || locationObj.origin)) {
+    const url = new URL(originFor(locationObj.host || locationObj.origin));
+    if (!loopback.includes(url.hostname)) return url.host;
+  }
+  return loadRecentIps(storage)[0] ?? "192.168.4.1";
+}
 function detectMixedContent(baseUrl, locationProtocol = globalThis.location?.protocol) {
   const url = new URL(originFor(baseUrl));
-  if (locationProtocol === "https:" && url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+  if (locationProtocol === "https:" && url.protocol === "http:" && !loopback.includes(url.hostname)) {
     return "Mixed Content\uFF1AHTTPS \u9875\u9762\u65E0\u6CD5\u8BBF\u95EE HTTP \u8BBE\u5907\u3002\u8BF7\u4F7F\u7528 USB Web Serial \u6216\u672C\u5730 HTTP \u9759\u6001\u9884\u89C8\u3002";
   }
   return null;
@@ -3695,7 +3852,7 @@ function mergeWaveform(previous, wave) {
   const start = Math.max(0, keep + incoming.length - 3e4);
   return previous.slice(start, keep).concat(incoming);
 }
-var HttpTransport = class {
+var HttpTransport = class _HttpTransport {
   constructor({
     fetchImpl = globalThis.fetch?.bind(globalThis),
     pageOrigin = globalThis.location?.origin,
@@ -3706,12 +3863,29 @@ var HttpTransport = class {
   } = {}) {
     Object.assign(this, { fetchImpl, pageOrigin, onTelemetry, onWaveform, onError, timeoutMs });
   }
-  async connect({ baseUrl, intervalMs = 100 } = {}) {
+  static async probe(baseUrl, {
+    fetchImpl = globalThis.fetch?.bind(globalThis),
+    pageOrigin = globalThis.location?.origin,
+    timeoutMs = 2e3
+  } = {}) {
+    const probe = new _HttpTransport({ fetchImpl, pageOrigin, timeoutMs });
+    const { origin } = probe.startSession(baseUrl);
+    try {
+      return { ok: true, origin, status: await probe.getStatus() };
+    } finally {
+      await probe.disconnect();
+    }
+  }
+  startSession(baseUrl) {
     if (this.session) throw new Error("HTTP \u5DF2\u8FDE\u63A5");
     const origin = originFor(baseUrl);
     const diagnostic = detectMixedContent(origin, this.pageOrigin?.split("/")[0]);
     if (diagnostic) throw new Error(diagnostic);
-    const s = this.session = { origin, tracker: {}, active: /* @__PURE__ */ new Set(), nextWave: 0, envelope: [] };
+    this.session = { origin, tracker: {}, active: /* @__PURE__ */ new Set(), nextWave: 0, envelope: [] };
+    return this.session;
+  }
+  async connect({ baseUrl, intervalMs = 100 } = {}) {
+    const s = this.startSession(baseUrl);
     try {
       const status = await this.getStatus();
       const raw = await this.request("settings");
@@ -3764,10 +3938,11 @@ var HttpTransport = class {
       });
     }
     if (this.onWaveform && performance.now() >= s.nextWave && !s.waveBusy) {
+      const tracker = s.tracker;
       s.waveBusy = true;
       s.nextWave = performance.now() + 500;
       this.request("waveform").then((wave) => {
-        if (s === this.session && (wave.seq == null || wave.seq !== s.waveSeq)) {
+        if (s === this.session && tracker === s.tracker && (wave.seq == null || wave.seq !== s.waveSeq)) {
           s.envelope = mergeWaveform(s.envelope, wave);
           this.onWaveform(s.envelope, { seq: wave.seq, bucketSpanMs: wave.bucket_span_ms });
           s.waveSeq = wave.seq;
@@ -3786,9 +3961,10 @@ var HttpTransport = class {
   }
   async getStatus() {
     const s = this.session;
+    const tracker = s?.tracker;
     const raw = await this.request("status");
-    const status = normalizeTelemetry(raw, "http", s.tracker);
-    if (s === this.session) this.onTelemetry?.(status);
+    const status = normalizeTelemetry(raw, "http", tracker);
+    if (s === this.session && tracker === s.tracker) this.onTelemetry?.(status);
     return status;
   }
   setOutput(enabled) {
@@ -3800,8 +3976,15 @@ var HttpTransport = class {
   clearFault() {
     return this.request("fault/clear", "POST", {});
   }
-  resetEnergy() {
-    return this.request("energy/reset", "POST", {});
+  async resetEnergy() {
+    const s = this.session;
+    const result = await this.request("energy/reset", "POST", {});
+    s.tracker = {};
+    s.envelope = [];
+    s.waveSeq = void 0;
+    s.nextWave = 0;
+    if (this.session === s) this.onWaveform?.(s.envelope, null);
+    return result;
   }
   async getSettings() {
     return normalizeSettings(await this.request("settings"));
@@ -3809,14 +3992,30 @@ var HttpTransport = class {
   async getCalibration() {
     return normalizeCalibration(await this.request("settings"));
   }
+  async getDiagnostics() {
+    return normalizeDiagnostics(await this.request("diagnostics"));
+  }
   async updateSettings(patch) {
     return this.request("settings", "PUT", settingsPatch(patch));
   }
   async updateCalibration(cal) {
     return this.request("calibrate", "POST", calibrationPatch(cal));
   }
-  setWifi(mode2) {
-    return this.updateSettings({ wifi_mode: mode2 });
+  async configureWifi(cfg) {
+    return this.request("wifi", "POST", wifiConfigPatch(cfg));
+  }
+  async setWifi(mode2) {
+    return this.configureWifi({ mode: mode2 });
+  }
+  async setPairing(enabled) {
+    return this.request("remote/pair", "POST", { enabled: !!enabled });
+  }
+  async forgetRemote() {
+    return this.request("remote/pair", "POST", { enabled: false, clear_peer: true });
+  }
+  async controlDisplay(action2) {
+    validateDisplayAction(action2);
+    return this.request("display", "POST", { action: action2 });
   }
 };
 
@@ -3880,6 +4079,9 @@ var DEMO_SCENARIOS = Object.freeze({
   ocp_fault: "\u8FC7\u6D41\u4FDD\u62A4\u6F14\u793A"
 });
 var stepMs = 20;
+var normalMode = 1;
+var diagnosticMode = 2;
+var pageCount = 5;
 var ok = () => ({ result: "OK" });
 var reject = (result) => checkResponse({ result });
 function loadCurrent(scenario, ms) {
@@ -3916,7 +4118,18 @@ var DemoTransport = class {
       allow_remote_fault_clear: false,
       espnow_channel: 1,
       remote_estop_lease_required: false,
-      wifi_mode: "off"
+      wifi_mode: "off",
+      rotation: 90,
+      ap_ssid: "PowerMeter",
+      sta_ssid: "",
+      has_ap_pass: true,
+      has_sta_pass: false,
+      otp_ext_c: 80,
+      ocp_debounce_ms: 0,
+      ovp_debounce_ms: 0,
+      uvp_debounce_ms: 50,
+      sensor_stale_timeout_ms: 250,
+      enable_min_interval_ms: 300
     };
     this.calibration = { shunt_gain: 1, voltage_gain: 1, current_offset_a: 0, voltage_offset_v: 0 };
     this.device = {
@@ -3932,7 +4145,41 @@ var DemoTransport = class {
       output_enabled: true,
       enable_epoch: 1,
       source: "local_ui",
-      fault: "NONE"
+      fault: "NONE",
+      sensor: "INA228",
+      sensor_online: true,
+      poll_hz: 500,
+      valid_samples: 1,
+      on_duration_ms: 0,
+      active_runtime_ms: 0,
+      wifi: "off",
+      mac: "AA:BB:CC:DD:EE:01",
+      pairing_active: false,
+      remote_paired: false,
+      remote_linked: false,
+      remote_mode: "none",
+      remote_mac: "",
+      remote_rssi: 0,
+      remote_session_id: 0,
+      remote_lease_active: false,
+      remote_lease_remaining_ms: 0
+    };
+    this.display = {
+      ready: true,
+      mode: normalMode,
+      page: 0,
+      fps: 25,
+      frame_ms: 40,
+      reset_reason: 1,
+      ui_stack_free: 4096,
+      input_stack_free: 2048,
+      left_clicks: 0,
+      right_clicks: 0,
+      errors: 0,
+      last_error: 0,
+      failed_y: -1,
+      low_mask: 0,
+      low_samples: [0, 0, 0, 0]
     };
     this.tracker = {};
     this.startMs = 0;
@@ -3979,20 +4226,32 @@ var DemoTransport = class {
     const v = volts * c.voltage_gain + c.voltage_offset_v;
     const p = v * i;
     if (dt) {
+      d.active_runtime_ms += dt;
+      d.valid_samples += dt * d.hz / 1e3;
       d.mah += (d.i_a + i) * dt / 7200;
       d.mwh += (d.p_w + p) * dt / 7200;
       d.die_temp_c += (26 + 0.035 * amps * volts - d.die_temp_c) * (1 - Math.exp(-dt / 8e3));
     }
+    const ap = d.wifi === "ap", sta = d.wifi === "sta" && !!s.sta_ssid;
+    if (d.ts_ms >= this.pairingDeadline) d.pairing_active = false;
     Object.assign(d, {
       i_a: i,
       v_v: v,
       p_w: p,
+      shunt_v: i * 5e-4,
       buzzer_muted: s.buzzer_mute,
-      wifi: s.wifi_mode,
+      rotation: s.rotation,
       channel: s.espnow_channel,
-      ip: s.wifi_mode === "off" ? "" : "192.168.4.1"
+      ip: ap ? "192.168.4.1" : sta ? "192.168.1.42" : "",
+      ssid: ap ? s.ap_ssid : sta ? s.sta_ssid : "",
+      rssi: sta ? -48 : 0,
+      sta_clients: ap ? 1 : 0,
+      ap_running: ap,
+      http_running: ap || sta,
+      espnow_ready: d.wifi !== "off" || d.pairing_active || d.remote_linked
     });
     this.protect(dt);
+    d.on_duration_ms = d.output_enabled ? d.on_duration_ms + dt : 0;
     this.status = normalizeTelemetry(d, "demo", this.tracker);
     if (report || this.justTripped) this.onTelemetry?.(this.status);
     return this.status;
@@ -4013,7 +4272,7 @@ var DemoTransport = class {
       return;
     }
     for (const [fault, active, peak, threshold] of limits) {
-      if (!active || fault === "UNDER_VOLTAGE" && this.underMs < 50) continue;
+      if (!active || fault === "UNDER_VOLTAGE" && this.underMs < s.uvp_debounce_ms) continue;
       this.justTripped = true;
       d.enable_epoch++;
       Object.assign(d, {
@@ -4037,6 +4296,15 @@ var DemoTransport = class {
   }
   async getCalibration() {
     return { ...this.calibration };
+  }
+  async getDiagnostics() {
+    const uptime_ms = this.device.ts_ms;
+    return normalizeDiagnostics({
+      ...this.display,
+      uptime_ms,
+      rotation: this.settings.rotation,
+      frames: Math.floor(uptime_ms / this.display.frame_ms)
+    });
   }
   async setOutput(enabled) {
     const d = this.device;
@@ -4073,19 +4341,30 @@ var DemoTransport = class {
     return ok();
   }
   async resetEnergy() {
-    this.device.mah = this.device.mwh = 0;
+    this.device.mah = this.device.mwh = this.device.active_runtime_ms = 0;
     this.tracker = {};
     this.sample(0);
     return ok();
   }
   async updateSettings(patch) {
-    const fields3 = normalizeSettings(patch);
-    if (!Object.keys(fields3).length || Object.keys(fields3).some((k) => typeof fields3[k] !== typeof this.settings[k])) {
+    let fields3;
+    try {
+      fields3 = settingsPatch(patch);
+    } catch {
       reject("INVALID_ARG");
     }
+    return this.applySettings(fields3);
+  }
+  applySettings({ ap_pass, sta_pass, ...fields3 }, enabled) {
     if ("uvp_v" in fields3) fields3.uvp_enabled ??= fields3.uvp_v > 0;
     const next = { ...this.settings, ...fields3 };
     if (!validSettings(next)) reject("INVALID_ARG");
+    if (ap_pass !== void 0) next.has_ap_pass = !!ap_pass;
+    if (sta_pass !== void 0) next.has_sta_pass = !!sta_pass;
+    if (enabled !== void 0 || fields3.wifi_mode !== void 0) {
+      const mode2 = next.wifi_mode === "off" ? "ap" : next.wifi_mode;
+      this.device.wifi = enabled === false || fields3.wifi_mode === "off" ? "off" : mode2;
+    }
     this.settings = next;
     this.sample(0);
     return ok();
@@ -4098,12 +4377,67 @@ var DemoTransport = class {
     this.sample(0);
     return ok();
   }
-  setWifi(mode2) {
-    return this.updateSettings({ wifi_mode: mode2 });
+  async configureWifi(cfg) {
+    const { enabled, mode: mode2, ...fields3 } = wifiConfigPatch(cfg);
+    if (mode2 !== void 0) fields3.wifi_mode = mode2;
+    return this.applySettings(fields3, enabled);
+  }
+  async setWifi(mode2) {
+    return this.configureWifi({ mode: mode2 });
   }
   async setPairing(enabled) {
-    this.device.remote_paired = this.device.remote_linked = enabled;
-    this.device.remote_mode = enabled ? "portable" : "none";
+    this.device.pairing_active = !!enabled;
+    this.pairingDeadline = this.device.ts_ms + 3e4;
+    if (enabled) Object.assign(this.device, {
+      remote_paired: true,
+      remote_linked: true,
+      remote_mode: "portable",
+      remote_mac: "AA:BB:CC:DD:EE:02",
+      remote_rssi: -42,
+      remote_session_id: 1
+    });
+    this.sample(0);
+    return ok();
+  }
+  async forgetRemote() {
+    Object.assign(this.device, {
+      remote_paired: false,
+      remote_linked: false,
+      remote_mode: "none",
+      remote_mac: "",
+      remote_rssi: 0,
+      remote_session_id: 0
+    });
+    return this.setPairing(false);
+  }
+  async controlDisplay(action2) {
+    validateDisplayAction(action2);
+    const display = this.display;
+    switch (action2) {
+      case "prev":
+      case "next":
+        if (display.mode === diagnosticMode) display.mode = normalMode;
+        else display.page = (display.page + (action2 === "next" ? 1 : -1) + pageCount) % pageCount;
+        break;
+      case "rotate":
+        this.settings.rotation = this.settings.rotation === 90 ? 270 : 90;
+        break;
+      case "diag_on":
+        display.mode = diagnosticMode;
+        break;
+      case "diag_off":
+        display.mode = normalMode;
+        break;
+      case "diag_toggle":
+        display.mode = display.mode === diagnosticMode ? normalMode : diagnosticMode;
+        break;
+      case "reinit":
+        Object.assign(display, { ready: true, last_error: 0, failed_y: -1 });
+        break;
+      case "beep":
+        this.onText?.("[Demo] \u8702\u9E23\u5668\u63D0\u793A\u97F3");
+        break;
+    }
     this.sample(0);
     return ok();
   }
@@ -4328,12 +4662,12 @@ function parseScopeCsv(text) {
   const lines = text.trim().split(/\r?\n/).filter((line) => line.trim());
   if (lines.shift()?.trim() !== header) throw new Error("CSV \u8868\u5934\u4E0D\u5339\u914D");
   return checkSeries(lines.map((line, index) => {
-    const cells = line.split(",").map((cell) => cell.trim());
-    if (cells.length !== fields.length) throw new Error("CSV \u5217\u6570\u9519\u8BEF\uFF0C\u884C " + (index + 2));
+    const cells2 = line.split(",").map((cell) => cell.trim());
+    if (cells2.length !== fields.length) throw new Error("CSV \u5217\u6570\u9519\u8BEF\uFF0C\u884C " + (index + 2));
     const point = {};
     fields.forEach((key, i) => {
-      if (key === "dieTempC" && !cells[i]) point[key] = null;
-      else point[key] = cells[i] ? Number(cells[i]) : NaN;
+      if (key === "dieTempC" && !cells2[i]) point[key] = null;
+      else point[key] = cells2[i] ? Number(cells2[i]) : NaN;
     });
     return point;
   }));
@@ -12605,9 +12939,18 @@ init_rom();
 // src/firmware.js
 var import_js_md5 = __toESM(require_md5(), 1);
 var variants = {
-  normal: "\u666E\u901A\u7248 \xB7 INA226",
-  pro: "Pro \u7248 \xB7 INA228",
+  normal: "\u529F\u7387\u8BA1 \xB7 \u666E\u901A\u7248\uFF08INA226\uFF09",
+  pro: "\u529F\u7387\u8BA1 \xB7 Pro \u7248\uFF08INA228\uFF09",
+  "remote-portable": "\u65E0\u7EBF\u9065\u63A7\u5668 \xB7 \u4FBF\u643A\u6309\u952E\u7248",
+  "remote-estop": "\u65E0\u7EBF\u9065\u63A7\u5668 \xB7 \u5E38\u5728\u7EBF\u6025\u505C\u7248",
   dev: "\u5F00\u53D1\u677F \xB7 \u4EC5\u4F9B\u6D4B\u8BD5"
+};
+var variantProjects = {
+  normal: "power_sample",
+  pro: "power_sample",
+  "remote-portable": "power_meter_remote",
+  "remote-estop": "power_meter_remote",
+  dev: "power_sample"
 };
 var offsets = [0, 32768, 65536];
 var maxSize = 6 * 1024 * 1024;
@@ -12662,9 +13005,59 @@ async function parsePackage(raw) {
   check(boot.length <= 32768 && 1 << (boot[3] >>> 4) === pack.flashMB, "\u5F15\u5BFC\u7A0B\u5E8F\u5BB9\u91CF\u914D\u7F6E\u9519\u8BEF");
   check(new DataView(app.buffer).getUint32(32, true) === 2882360370, "\u5E94\u7528\u63CF\u8FF0\u7B26\u9519\u8BEF");
   const field = (p) => new TextDecoder().decode(app.slice(p, p + 32)).split("\0")[0];
-  check(field(80) === "power_sample", "\u5E94\u7528\u9879\u76EE\u540D\u4E0D\u5339\u914D");
+  const project = field(80);
+  check(project === variantProjects[pack.variant], "\u5E94\u7528\u9879\u76EE\u540D\u4E0E\u677F\u578B\u4E0D\u5339\u914D");
   checkTable(table, pack.flashMB, app.length);
-  return { files, variant: pack.variant, flashMB: pack.flashMB, version: field(48) };
+  return { files, variant: pack.variant, project, flashMB: pack.flashMB, version: field(48) };
+}
+var nonempty = (value) => typeof value === "string" && value.trim().length > 0;
+var validSize = (value) => Number.isSafeInteger(value) && value > 0;
+var validDigest = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
+var validFilename = (value) => nonempty(value) && /^[\w-][\w.-]*$/.test(value) && !value.includes("..");
+var validUrl = (value) => nonempty(value) && value.startsWith("./firmware/") && value.slice("./firmware/".length).split("/").every(validFilename);
+function parseBoardDefinition(board) {
+  check(nonempty(board?.id), "\u56FA\u4EF6\u76EE\u5F55\u677F\u578B ID \u65E0\u6548");
+  const { id, variant, project, chip, name, badge, description, bootNote, asset, mergedBin } = board;
+  check(
+    nonempty(variant) && Object.hasOwn(variants, variant) && project === variantProjects[variant],
+    "\u56FA\u4EF6\u76EE\u5F55\u9879\u76EE\u540D\u4E0E\u677F\u578B\u4E0D\u5339\u914D"
+  );
+  check(chip === "ESP32-C3" && [name, badge, description, bootNote].every(nonempty), "\u56FA\u4EF6\u76EE\u5F55\u677F\u578B\u4FE1\u606F\u9519\u8BEF");
+  check(validFilename(asset) && asset.endsWith(".pmfw"), "\u56FA\u4EF6\u6587\u4EF6\u540D\u65E0\u6548");
+  const result = { id, variant, project, chip, name, badge, description, bootNote, asset };
+  if (mergedBin !== void 0) {
+    check(validFilename(mergedBin) && mergedBin.endsWith("-merged.bin"), "\u5408\u5E76\u955C\u50CF\u6587\u4EF6\u540D\u65E0\u6548");
+    result.mergedBin = mergedBin;
+  }
+  return result;
+}
+function parseCatalog(raw) {
+  const catalog = typeof raw === "string" ? JSON.parse(raw) : raw;
+  check(catalog?.format === "pmfw-catalog-1" && typeof catalog.version === "string" && typeof catalog.generatedAt === "string" && Array.isArray(catalog.boards), "\u56FA\u4EF6\u76EE\u5F55\u683C\u5F0F\u9519\u8BEF");
+  const ids = /* @__PURE__ */ new Set();
+  const boards = catalog.boards.map((board) => {
+    const result = parseBoardDefinition(board);
+    check(!ids.has(board.id), "\u56FA\u4EF6\u76EE\u5F55\u677F\u578B ID \u91CD\u590D");
+    ids.add(board.id);
+    check(typeof board.available === "boolean", "\u56FA\u4EF6\u53D1\u5E03\u72B6\u6001\u65E0\u6548");
+    result.available = board.available;
+    if (board.available) {
+      const { url, sha256: sha2562, size, firmwareVersion } = board;
+      check(validUrl(url), "\u56FA\u4EF6\u4E0B\u8F7D\u8DEF\u5F84\u65E0\u6548");
+      check(validDigest(sha2562), "\u56FA\u4EF6 SHA-256 \u65E0\u6548");
+      check(validSize(size) && size <= maxSize && typeof firmwareVersion === "string", "\u56FA\u4EF6\u5927\u5C0F\u6216\u7248\u672C\u65E0\u6548");
+      Object.assign(result, { url, sha256: sha2562, size, firmwareVersion });
+    } else if (nonempty(board.unavailableReason)) {
+      result.unavailableReason = board.unavailableReason;
+    }
+    const { mergedUrl, mergedSha256, mergedSize } = board;
+    if (mergedUrl !== void 0 || mergedSha256 !== void 0 || mergedSize !== void 0) {
+      check(validUrl(mergedUrl) && typeof mergedSha256 === "string" && validDigest(mergedSha256.toLowerCase()) && validSize(mergedSize), "\u5408\u5E76\u955C\u50CF\u4E0B\u8F7D\u4FE1\u606F\u65E0\u6548");
+      Object.assign(result, { mergedUrl, mergedSha256: mergedSha256.toLowerCase(), mergedSize });
+    }
+    return result;
+  });
+  return { format: catalog.format, version: catalog.version, generatedAt: catalog.generatedAt, boards };
 }
 async function inspect(loader, pack) {
   check(loader.chip.CHIP_NAME === "ESP32-C3" && loader.IS_STUB, "\u9700\u8981 ESP32-C3 \u548C\u6B63\u5E38\u4E0B\u8F7D\u6A21\u5F0F");
@@ -12729,14 +13122,34 @@ async function flashSegments(loader, plan, report) {
 function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
   root.innerHTML = `<h2 class="card-heading"><span>${icon("usb")} ESP32-C3 \u5B89\u5168\u70E7\u5F55</span><span class="pill">4 MB</span></h2>
     <div class="panel-stack">
+      <div class="toolbar flash-modes">
+        <div class="seg" role="group" aria-label="\u56FA\u4EF6\u6765\u6E90">
+          <button data-mode="online">\u5728\u7EBF\u5B98\u65B9\u56FA\u4EF6</button>
+          <button data-mode="local">\u672C\u5730 .pmfw\uFF08DIY\uFF09</button>
+        </div>
+        <span class="pill" id="catalog-version">\u6B63\u5728\u8BFB\u53D6\u56FA\u4EF6\u76EE\u5F55\u2026</span>
+      </div>
+      <p class="confirm-bar" id="catalog-notice" role="status" hidden></p>
       <p class="confirm-bar" id="usb-help" hidden>\u4E32\u53E3\u4E0D\u53EF\u7528\u3002\u8BF7\u5728\u684C\u9762 Chrome / Edge \u4E2D\u901A\u8FC7 HTTPS \u6216 localhost \u6253\u5F00\u3002\u52A8\u753B\u5DE5\u5177\u4ECD\u53EF\u4F7F\u7528\u3002</p>
-      <label class="toolbar">\u5B9E\u9645\u677F\u578B <select id="flash-board">
-        ${Object.entries(variants).map(([key, name]) => `<option value="${key}">${name}</option>`).join("")}
-      </select></label>
-      <input type="file" accept=".pmfw" hidden>
-      <button class="f-btn drop-area">${icon("upload")} \u9009\u62E9\u6216\u62D6\u5165 .pmfw \u56FA\u4EF6\u5305</button>
+      <div class="board-grid" role="group" aria-label="\u5B98\u65B9\u56FA\u4EF6\u677F\u578B" hidden></div>
+      <div class="panel-stack" id="online-firmware" hidden>
+        <p id="boot-note"></p>
+        <div class="toolbar">
+          <button class="f-btn primary" id="fetch-online">\u62C9\u53D6\u5E76\u6821\u9A8C\u56FA\u4EF6</button>
+          <a class="f-btn" id="download-package" download>\u4E0B\u8F7D .pmfw</a>
+          <a class="f-btn" id="download-merged" download hidden>\u4E0B\u8F7D merged.bin</a>
+        </div>
+      </div>
+      <div class="panel-stack" id="local-firmware">
+        <label class="toolbar">\u5B9E\u9645\u677F\u578B <select id="flash-board">
+          ${Object.entries(variants).map(([key, name]) => `<option value="${key}">${name}</option>`).join("")}
+        </select></label>
+        <input type="file" accept=".pmfw" hidden>
+        <button class="f-btn drop-area">${icon("upload")} \u9009\u62E9\u6216\u62D6\u5165 .pmfw \u56FA\u4EF6\u5305</button>
+      </div>
       <strong id="pack-name"></strong><code id="digest" hidden></code>
       <div class="partition-list"></div>
+      <p class="card-note">\u5206\u533A\u5E03\u5C40\u5339\u914D\u65F6\u4FDD\u7559 NVS\uFF080x9000\uFF09\u4E2D\u7684\u8BBE\u7F6E\u4E0E\u914D\u5BF9\u4FE1\u606F\u3002\u5206\u533A\u4E0D\u517C\u5BB9\u65F6\u505C\u6B62\u5199\u5165\u3002</p>
       <div class="toolbar"><button class="f-btn primary" id="detect">\u8FDE\u63A5\u5E76\u68C0\u6D4B\u82AF\u7247</button>
         <button class="f-btn" id="release">\u65AD\u5F00\u5237\u673A\u4E32\u53E3</button></div>
       <p id="flash-state" role="status">\u8BF7\u5148\u9009\u62E9\u4E0E\u677F\u578B\u5339\u914D\u7684\u56FA\u4EF6\u5305</p>
@@ -12745,15 +13158,17 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
       <div id="flash-progress" hidden><span></span><progress max="100" value="0"></progress>
         <span></span><progress max="100" value="0"></progress></div>
       <h3 class="card-heading">\u70E7\u5F55\u65E5\u5FD7 <button class="f-btn" id="clear-flash">\u6E05\u7A7A</button></h3>
-      <pre class="console-box"></pre>
+      <pre class="console-box" role="log" aria-label="\u70E7\u5F55\u65E5\u5FD7"></pre>
     </div>`;
   const $3 = (selector) => root.querySelector(selector);
   const supported = !!navigator.serial && window.isSecureContext;
   $3("#usb-help").hidden = supported;
   const board = $3("#flash-board"), choose = $3(".drop-area"), input = $3("input[type=file]");
+  const modes = root.querySelectorAll("[data-mode]"), grid = $3(".board-grid"), fetchOnline = $3("#fetch-online");
   const detect = $3("#detect"), release = $3("#release"), burn = $3("#burn"), agree = $3("input[type=checkbox]");
   const list = $3(".partition-list"), output = $3("pre"), progress = $3("#flash-progress");
   let pack, loader, transport, plan, busy = false;
+  let mode2 = "local", selected, boards = [], userSelected = false;
   function log(line) {
     output.textContent = (output.textContent + (/* @__PURE__ */ new Date()).toLocaleTimeString() + "  " + line + "\n").slice(-32e3);
     output.scrollTop = output.scrollHeight;
@@ -12765,17 +13180,94 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
     record(message, error ? "error" : "info");
   }
   function controls2() {
-    choose.disabled = board.disabled = busy || !!transport;
-    detect.disabled = busy || !!transport || !supported || pack?.variant !== board.value;
+    const locked = busy || !!transport;
+    const online = mode2 === "online";
+    for (const button2 of modes) {
+      button2.disabled = locked || button2.dataset.mode === "online" && !selected;
+      button2.setAttribute("aria-pressed", button2.dataset.mode === mode2);
+    }
+    grid.hidden = !boards.length || !online && !!selected;
+    boards.forEach((item, i) => {
+      const card = grid.children[i];
+      card.disabled = locked || !item.available;
+      card.setAttribute("aria-pressed", online && item === selected);
+    });
+    $3("#online-firmware").hidden = !online;
+    $3("#local-firmware").hidden = online;
+    fetchOnline.disabled = locked || !online || !selected;
+    choose.disabled = board.disabled = locked || online;
+    detect.disabled = locked || !supported || !pack || pack.variant !== (online ? selected.variant : board.value);
     release.disabled = busy || !transport;
     $3("#agreement").hidden = !plan;
     agree.disabled = busy;
     burn.disabled = busy || !plan || !agree.checked;
   }
-  function match() {
-    if (pack) {
-      const wrong = pack.variant !== board.value;
-      status(wrong ? "\u677F\u578B\u4E0D\u5339\u914D\uFF0C\u8BF7\u6838\u5BF9\u786C\u4EF6\u7248\u672C" : "\u56FA\u4EF6 SHA-256 \u6821\u9A8C\u901A\u8FC7" + (pack.variant === "dev" ? " \xB7 \u6D4B\u8BD5\u5305\u4E0D\u53EF\u7528\u4E8E\u6210\u54C1" : ""), wrong);
+  function resetPackage() {
+    pack = plan = null;
+    agree.checked = false;
+    list.replaceChildren();
+    $3("#pack-name").textContent = $3("#digest").textContent = "";
+    $3("#digest").hidden = progress.hidden = true;
+    $3("#flash-state").classList.remove("bad");
+    $3("#flash-state").textContent = mode2 === "online" ? "\u8BF7\u6838\u5BF9\u5B9E\u9645\u677F\u578B\uFF0C\u62C9\u53D6\u5E76\u6821\u9A8C\u56FA\u4EF6" : "\u8BF7\u5148\u9009\u62E9\u4E0E\u677F\u578B\u5339\u914D\u7684\u56FA\u4EF6\u5305";
+    controls2();
+  }
+  function selectBoard(item) {
+    selected = item;
+    $3("#boot-note").textContent = item.bootNote;
+    $3("#download-package").href = item.url;
+    const merged = $3("#download-merged");
+    merged.hidden = !item.mergedUrl;
+    if (item.mergedUrl) merged.href = item.mergedUrl;
+    else merged.removeAttribute("href");
+  }
+  function addCard(item) {
+    const card = document.createElement("button");
+    card.className = "board-card";
+    card.dataset.board = item.id;
+    const details = item.available ? `${item.firmwareVersion || "\u7248\u672C\u672A\u77E5"} \xB7 ${(item.size / 1024).toFixed(1)} KB` : "\u6682\u672A\u53D1\u5E03";
+    for (const [tag, text] of [
+      ["strong", item.name],
+      ["span", item.badge],
+      ["small", item.chip + " \xB7 " + details],
+      ["span", item.description]
+    ]) {
+      const line = document.createElement(tag);
+      line.textContent = text;
+      card.append(line);
+    }
+    card.onclick = () => {
+      if (card.disabled || item === selected) return;
+      selectBoard(item);
+      resetPackage();
+    };
+    grid.append(card);
+  }
+  async function loadCatalog() {
+    const pill = $3("#catalog-version"), notice = $3("#catalog-notice");
+    try {
+      const response = await fetch("./firmware/catalog.json", { cache: "no-store" });
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      const catalog = parseCatalog(await response.json());
+      pill.textContent = "\u53D1\u5E03\u7248\u672C " + catalog.version;
+      boards = catalog.boards;
+      boards.forEach(addCard);
+      const first = boards.find((item) => item.available);
+      if (first) {
+        selectBoard(first);
+        if (!userSelected && !busy && !transport) {
+          mode2 = "online";
+          resetPackage();
+        }
+      } else notice.textContent = "\u5F53\u524D\u7248\u672C\u6682\u672A\u53D1\u5E03\u5B98\u65B9\u56FA\u4EF6\u3002";
+    } catch (error) {
+      pill.textContent = "\u76EE\u5F55\u4E0D\u53EF\u7528";
+      notice.textContent = "\u672A\u80FD\u8BFB\u53D6\u5728\u7EBF\u56FA\u4EF6\u76EE\u5F55\u3002";
+      log(notice.textContent + " " + error.message);
+    }
+    if (!selected) {
+      notice.textContent += "\u53EF\u76F4\u63A5\u9009\u62E9\u672C\u5730 .pmfw\uFF0C\u6216\u5C06\u56FA\u4EF6\u4E0A\u4F20\u5230 GitHub Release \u540E\u91CD\u65B0\u7EC4\u88C5\u5E76\u90E8\u7F72 Pages\u3002";
+      notice.hidden = false;
     }
     controls2();
   }
@@ -12794,25 +13286,36 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
       if (plan) log(action2 + " " + names[i] + " " + address(file));
     });
   }
-  async function load(file) {
-    if (!file || choose.disabled) return;
+  async function load({ file, target }) {
+    if (target ? fetchOnline.disabled : !file || choose.disabled) return;
+    userSelected = true;
     busy = true;
-    pack = null;
-    controls2();
-    list.replaceChildren();
-    $3("#pack-name").textContent = file.name;
-    $3("#digest").hidden = progress.hidden = true;
+    resetPackage();
+    $3("#pack-name").textContent = target ? target.asset : file.name;
+    status(target ? "\u6B63\u5728\u62C9\u53D6\u5E76\u6821\u9A8C\u56FA\u4EF6\u2026" : "\u6B63\u5728\u6821\u9A8C\u672C\u5730\u56FA\u4EF6\u2026");
     try {
-      if (!/\.pmfw$/i.test(file.name) || file.size > maxSize) throw new Error("\u8BF7\u9009\u62E9 6 MB \u4EE5\u5185\u7684 .pmfw \u6587\u4EF6");
       if (!globalThis.crypto?.subtle) throw new Error("SHA-256 \u6821\u9A8C\u9700\u8981 HTTPS \u6216 localhost");
-      const bytes = await file.arrayBuffer();
+      let source = file;
+      if (target) {
+        source = await fetch(target.url, { cache: "no-store" });
+        if (!source.ok) throw new Error("\u4E0B\u8F7D\u5931\u8D25 \xB7 HTTP " + source.status);
+      } else if (!/\.pmfw$/i.test(file.name) || file.size > maxSize) {
+        throw new Error("\u8BF7\u9009\u62E9 6 MB \u4EE5\u5185\u7684 .pmfw \u6587\u4EF6");
+      }
+      const bytes = await source.arrayBuffer();
+      if (target && bytes.byteLength !== target.size) throw new Error("\u56FA\u4EF6\u5927\u5C0F\u4E0E\u76EE\u5F55\u4E0D\u5339\u914D");
       const digest = await sha256(bytes);
-      pack = await parsePackage(new TextDecoder().decode(bytes));
+      if (target && digest !== target.sha256) throw new Error("\u56FA\u4EF6 SHA-256 \u4E0E\u76EE\u5F55\u4E0D\u5339\u914D");
+      const parsed = await parsePackage(new TextDecoder().decode(bytes));
+      if (parsed.variant !== (target?.variant ?? board.value) || target && parsed.project !== target.project) {
+        throw new Error("\u677F\u578B\u4E0D\u5339\u914D\uFF0C\u8BF7\u6838\u5BF9\u786C\u4EF6\u7248\u672C");
+      }
+      pack = parsed;
       $3("#pack-name").textContent += ` \xB7 ${variants[pack.variant]} \xB7 ${pack.version || "\u7248\u672C\u672A\u77E5"} \xB7 ESP32-C3 \xB7 ${pack.flashMB} MB`;
       $3("#digest").textContent = "SHA-256 " + digest;
       $3("#digest").hidden = false;
       segments();
-      match();
+      status("\u56FA\u4EF6 SHA-256 \u6821\u9A8C\u901A\u8FC7" + (pack.variant === "dev" ? " \xB7 \u6D4B\u8BD5\u5305\u4E0D\u53EF\u7528\u4E8E\u6210\u54C1" : ""));
     } catch (e) {
       status("\u56FA\u4EF6\u6821\u9A8C\u5931\u8D25 \xB7 " + e.message, true);
     } finally {
@@ -12820,17 +13323,33 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
       controls2();
     }
   }
-  board.onchange = match;
+  for (const button2 of modes) {
+    button2.onclick = () => {
+      if (button2.disabled) return;
+      userSelected = true;
+      if (mode2 === button2.dataset.mode) return;
+      mode2 = button2.dataset.mode;
+      resetPackage();
+    };
+  }
+  board.onchange = () => {
+    userSelected = true;
+    resetPackage();
+  };
   agree.onchange = controls2;
-  choose.onclick = () => input.click();
+  fetchOnline.onclick = () => load({ target: selected });
+  choose.onclick = () => {
+    userSelected = true;
+    input.click();
+  };
   input.onchange = () => {
-    load(input.files[0]);
+    load({ file: input.files[0] });
     input.value = "";
   };
   root.ondragover = (e) => e.preventDefault();
   root.ondrop = (e) => {
     e.preventDefault();
-    load(e.dataTransfer.files[0]);
+    load({ file: e.dataTransfer.files[0] });
   };
   $3("#clear-flash").onclick = () => {
     output.textContent = "";
@@ -12843,6 +13362,7 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
     }
     transport = loader = plan = null;
     agree.checked = busy = false;
+    if (pack && progress.hidden) segments();
     releaseSerial();
     controls2();
   }
@@ -12861,6 +13381,7 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
     }
   });
   detect.onclick = async () => {
+    if (detect.disabled) return;
     busy = true;
     controls2();
     try {
@@ -12924,6 +13445,7 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
     }
   };
   controls2();
+  loadCatalog();
 }
 
 // src/splash-panel.js
@@ -13101,6 +13623,25 @@ function mountSplashPanel(root, { download: download2, notify: notify2 }) {
 var $ = (selector) => document.querySelector(selector);
 var all = (selector) => document.querySelectorAll(selector);
 var format = (n, digits = 3) => Number.isFinite(n) ? n.toFixed(digits) : "\u2014";
+function formatDurationHms(ms) {
+  const seconds = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1e3) : 0;
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map((n) => String(n).padStart(2, "0")).join(":");
+}
+function boardShuntInfo(board, shuntGain = 1) {
+  const type = String(board).toLowerCase();
+  const [label, sensorName, nominalMohm] = type === "normal" ? ["Normal", "INA226", 2] : type === "pro" ? ["Pro", "INA228", 0.5] : [board || "unknown", null, null];
+  const equivalentMohm = nominalMohm && Number.isFinite(shuntGain) && shuntGain > 0 ? nominalMohm / shuntGain : null;
+  return { label, sensorName, nominalMohm, equivalentMohm };
+}
+function buildWifiCredentialPatch({ apSsid, apPass = "", clearApPass, staSsid, staPass = "", clearStaPass, baseline = {} }) {
+  const patch = {};
+  for (const [key, ssid, pass, clear] of [["ap", apSsid, apPass, clearApPass], ["sta", staSsid, staPass, clearStaPass]]) {
+    const name = key + "_ssid";
+    if (ssid !== void 0 && ssid !== (baseline[name] ?? "")) patch[name] = ssid;
+    if (clear || pass !== "") patch[key + "_pass"] = clear ? "" : pass;
+  }
+  return Object.keys(patch).length ? wifiConfigPatch(patch) : {};
+}
 function put(el, value) {
   const text = String(value ?? "\u2014");
   if (el.textContent === text) return;
@@ -13124,8 +13665,18 @@ function download(name, data) {
   setTimeout(() => URL.revokeObjectURL(url), 1e4);
 }
 async function copyText(text) {
-  if (!navigator.clipboard) throw new Error("\u590D\u5236\u9700\u8981 HTTPS \u6216 localhost");
-  await navigator.clipboard.writeText(text);
+  if (navigator.clipboard) return navigator.clipboard.writeText(text);
+  const previous = document.activeElement, field = document.createElement("textarea");
+  field.value = text;
+  field.style.position = "fixed";
+  document.body.append(field);
+  try {
+    field.select();
+    if (!document.execCommand("copy")) throw new Error("\u65E0\u6CD5\u590D\u5236\uFF0C\u8BF7\u5728 HTTPS \u6216 localhost \u6253\u5F00");
+  } finally {
+    field.remove();
+    previous?.focus({ preventScroll: true });
+  }
 }
 function button(id, name, cls = "", attrs = "") {
   return `<button class="f-btn ${cls}" data-do="${id}" ${attrs}>${name}</button>`;
@@ -13134,6 +13685,7 @@ var device = (id, name, cls) => button(id, name, cls, "data-device");
 var heading = (glyph, title, extra = "") => `<h2 class="card-heading"><span>${icon(glyph)} ${title}</span>${extra}</h2>`;
 var readout = (key) => `<strong data-read="${key}">\u2014</strong>`;
 var row = (text, key) => `<div class="f-row"><span>${text}</span>${readout(key)}</div>`;
+var cells = (spec) => Object.entries(spec).map(([key, label]) => `<div><span>${label}</span>${readout(key)}</div>`).join("");
 var state3 = '<span class="state-badge" data-read="state">\u672A\u8FDE\u63A5</span>';
 function controls() {
   return `<div class="card-actions">
@@ -13153,6 +13705,16 @@ function overview() {
       <div class="metric-number">${readout(key)}<small>${unit}</small></div>
       <div class="metric-foot">${readout(sub)}<canvas class="metric-spark" aria-hidden="true"></canvas></div>
     </article>`).join("")}</div>
+    <section class="hw-strip glass" aria-label="\u786C\u4EF6\u4E0E\u8FD0\u884C\u6458\u8981">
+      ${cells({
+    hardware: "\u677F\u578B\u4E0E\u4F20\u611F\u5668",
+    sensorStatus: "\u4F20\u611F\u5668\u72B6\u6001",
+    shuntMv: "\u539F\u59CB\u5206\u6D41\u7535\u538B",
+    onDuration: "\u8F93\u51FA\u5F00\u901A\u65F6\u957F",
+    sampleRates: "\u6709\u6548\u91C7\u6837 / \u8F6E\u8BE2\u7387",
+    rotation: "\u5C4F\u5E55\u65B9\u5411"
+  })}
+    </section>
     <div class="overview-grid">
       <section class="f-card">
         ${heading("trend", "\u8D1F\u8F7D\u8D8B\u52BF \xB7 30 s", `<span class="chart-legend"><span data-channel="power"><i></i>\u529F\u7387 W</span>
@@ -13165,7 +13727,7 @@ function overview() {
         ${controls()}
       </section>
       <section class="f-card">${heading("layers", "\u5FEB\u6377\u64CD\u4F5C")}
-        <div class="parameter-grid">${["scope", "control", "calibrate", "flash"].map((id) => `<button class="f-btn shortcut" data-go="${id}">${icon(id)} ${$("[data-page=" + id + "]").getAttribute("aria-label")} ${icon("chevron")}</button>`).join("")}</div>
+        <div class="parameter-grid">${["scope", "control", "wireless", "calibrate", "flash"].map((id) => `<button class="f-btn shortcut" data-go="${id}">${icon(id)} ${$("[data-page=" + id + "]").getAttribute("aria-label")} ${icon("chevron")}</button>`).join("")}</div>
       </section>
       <section class="f-card">${heading("message", "\u6700\u8FD1\u64CD\u4F5C", '<button class="f-btn" data-go="settings">\u5168\u90E8\u65E5\u5FD7</button>')}
         <div class="event-list"></div></section>
@@ -13285,6 +13847,20 @@ function control() {
       <div class="card-actions"><input id="profile" type="file" accept=".json" hidden>
         ${button("import-config", "\u5BFC\u5165 JSON") + button("export-config", "\u5BFC\u51FA JSON") + button("undo", "\u64A4\u9500\u53D8\u66F4") + device("read-config", "\u8BFB\u53D6\u8BBE\u5907") + device("write", "\u5199\u5165 NVS", "primary")}
       </div>
+    </section>
+    <section class="f-card">${heading("chip", "\u9AD8\u7EA7\u4FDD\u62A4\u65F6\u5E8F\u4E0E\u72B6\u6001\u673A\u6458\u8981", '<span class="pill">\u53EA\u8BFB</span>')}
+      <div class="detail-grid">${cells({
+    enableEpoch: "\u5F53\u524D\u5F00\u901A\u4EE3\u6B21",
+    ocp_debounce_ms: "OCP \u53BB\u6296",
+    ovp_debounce_ms: "OVP \u53BB\u6296",
+    uvp_debounce_ms: "UVP \u53BB\u6296",
+    sensor_stale_timeout_ms: "\u91C7\u6837\u8FC7\u671F\u8D85\u65F6",
+    enable_min_interval_ms: "\u5F00\u901A\u9650\u9891\u95F4\u9694",
+    otp_ext_c: "\u5916\u90E8 OTP \u9608\u503C",
+    leaseRequired: "\u6025\u505C\u79DF\u7EA6\u5F3A\u5236\u8981\u6C42",
+    activeRuntime: "\u7D2F\u8BA1\u8FD0\u884C\u65F6\u95F4",
+    validSamples: "\u6709\u6548\u6837\u672C\u8BA1\u6570"
+  })}</div>
     </section>`;
 }
 var measures = {
@@ -13301,6 +13877,8 @@ var measures = {
 };
 function scopeView() {
   return `<div class="scope-toolbar glass">
+    <span class="pill" id="scope-source"></span>
+    ${button("toggle-envelope", "\u786C\u4EF6\u6781\u503C\u5305\u7EDC", "", 'aria-pressed="false" hidden disabled')}
     <div class="seg"><button data-layout="split" aria-pressed="true">\u56DB\u901A\u9053\u5206\u5C4F</button>
       <button data-layout="overlay">\u540C\u5C4F\u53E0\u52A0</button></div>
     <select id="fourth" aria-label="\u7B2C\u56DB\u901A\u9053"><option value="dieTempC">\u82AF\u7247\u7ED3\u6E29 \xB0C</option><option value="energyMwh">\u7D2F\u8BA1\u7535\u80FD mWh</option></select>
@@ -13333,31 +13911,47 @@ var action = (key) => $('[data-do="' + key + '"]');
 function setupScope(app, ScopeController2, actions) {
   const hud = $(".scope-hud"), canvas = $(".scope-canvas canvas"), lamp = $("#trigger-lamp");
   const replay = $("#replay"), pause = action("pause"), bases2 = all("[data-base]");
-  let history = false, base = "10s";
+  const toggle = action("toggle-envelope"), source = $("#scope-source");
+  let history = false, replayEnvelope = false, base = "10s", envelope = null, frozen = false, bucketSpanMs;
+  const http = () => app.online && app.latest?.transportSource === "http";
+  const extrema = () => history ? replayEnvelope : !!envelope;
+  const paused = () => envelope && !history ? frozen : scope.paused;
   function measure(result, cursors) {
     put($("#ab"), cursors.map((t, i) => (i ? "B " : "A ") + format(t, 1) + " ms").join(" \xB7 ") + " \xB7 \u70B9\u51FB\u653E\u7F6E\uFF0C\u62D6\u52A8\u8C03\u6574");
-    for (const key in measures) put($("#m-" + key), format(result?.[key], 5));
+    for (const key in measures) {
+      const unavailable = extrema() && /^(avg|delta)/.test(key);
+      put($("#m-" + key), unavailable ? "\u2014" : format(result?.[key], 5));
+    }
   }
   const scope = new ScopeController2(canvas, {
     buffer: app.buffer,
     onMeasure: measure,
     onHover: (p) => {
       hud.hidden = !p;
-      if (p) put(hud, `${format(p.tsMs / 1e3)} s  ${format(p.voltageV)} V  ${format(p.currentA)} A  ${format(p.powerW)} W  ` + (scope.fourth === "dieTempC" ? format(p.dieTempC, 2) + " \xB0C" : format(p.energyMwh) + " mWh"));
+      if (p) put(hud, `${format(p.tsMs / 1e3)} s  ${format(p.voltageV)} V  ${format(p.currentA)} A  ${format(p.powerW)} W  ` + (extrema() ? "" : scope.fourth === "dieTempC" ? format(p.dieTempC, 2) + " \xB0C" : format(p.energyMwh) + " mWh"));
     },
     onTrigger: update,
     onPause: () => update()
   });
   scope.cursorEnabled = false;
   function update() {
-    const { trigger, paused } = scope;
-    put(lamp, trigger.triggerTsMs != null ? "\u25CF \u5DF2\u89E6\u53D1" : trigger.mode === "off" ? "\u25CB \u5173\u95ED" : "\u25C9 \u7B49\u5F85\u8FB9\u6CBF");
+    const { trigger } = scope;
+    const active = !!envelope && !history;
+    toggle.disabled = toggle.hidden = history || !http() || !app.waveformEnvelope.length;
+    toggle.setAttribute("aria-pressed", active);
+    put(source, history ? "\u79BB\u7EBF\u56DE\u653E" : !app.online ? "\u672A\u8FDE\u63A5" : active ? `Wi-Fi \u786C\u4EF6\u6781\u503C\u5305\u7EDC \xB7 ${envelope.length / 2} \u6876 (${bucketSpanMs ?? "\u2014"} ms/\u6876)` : http() ? "Wi-Fi \u8F6E\u8BE2" : app.latest.transportSource === "demo" ? "\u6F14\u793A\u5B9E\u65F6\u6D41" : `USB \u5B9E\u65F6\u6D41 \xB7 ${app.prefs.intervalMs} ms`);
+    put(lamp, extrema() ? "\u5305\u7EDC\u4EC5\u542B\u7535\u538B\u3001\u7535\u6D41\u3001\u529F\u7387\u6781\u503C" : trigger.triggerTsMs != null ? "\u25CF \u5DF2\u89E6\u53D1" : trigger.mode === "off" ? "\u25CB \u5173\u95ED" : "\u25C9 \u7B49\u5F85\u8FB9\u6CBF");
     lamp.classList.toggle("lit", trigger.triggerTsMs != null);
-    put(pause, paused ? "\u7EE7\u7EED" : "\u6682\u505C");
-    put($("#view-status"), (history ? "\u5386\u53F2\u56DE\u653E" : paused ? "\u5DF2\u6682\u505C" : "\u5B9E\u65F6\u8DDF\u968F") + (scope.layout === "overlay" ? " \xB7 \u5404\u901A\u9053\u5F52\u4E00\u5316" : "") + " \xB7 \u6EDA\u8F6E\u7F29\u653E / \u62D6\u52A8\u5E73\u79FB");
+    put(pause, paused() ? "\u7EE7\u7EED" : "\u6682\u505C");
+    put($("#view-status"), (history ? "\u5386\u53F2\u56DE\u653E" : paused() ? "\u5DF2\u6682\u505C" : "\u5B9E\u65F6\u8DDF\u968F") + (scope.layout === "overlay" ? " \xB7 \u5404\u901A\u9053\u5F52\u4E00\u5316" : "") + " \xB7 \u6EDA\u8F6E\u7F29\u653E / \u62D6\u52A8\u5E73\u79FB");
     $(".scope-canvas .chart-empty").hidden = !!scope.data.length;
-    for (const id of ["pause", "follow", "empty", "rearm"]) action(id).disabled = history;
-    for (const el of all(".trigger-bar select,.trigger-bar input")) el.disabled = history;
+    pause.disabled = action("follow").disabled = history;
+    action("empty").disabled = action("rearm").disabled = history || active;
+    const fourth = $("#fourth");
+    fourth.hidden = $("#scope-legend span:last-child").hidden = extrema();
+    const channel = extrema() ? "dieTempC" : fourth.value;
+    if (scope.fourth !== channel) scope.setLayout(scope.layout, channel);
+    for (const el of all(".trigger-bar select,.trigger-bar input")) el.disabled = history || active;
     for (const el of bases2) el.setAttribute("aria-pressed", el.dataset.base === base);
     scope.invalidate();
   }
@@ -13379,7 +13973,7 @@ function setupScope(app, ScopeController2, actions) {
   function layout(next) {
     scope.setLayout(next, $("#fourth").value);
     for (const el of all("[data-layout]")) el.setAttribute("aria-pressed", el.dataset.layout === next);
-    put($("#scope-legend span:last-child b"), scope.fourth === "dieTempC" ? "\u7ED3\u6E29 \xB0C" : "\u7535\u80FD mWh");
+    put($("#scope-legend span:last-child b"), $("#fourth").value === "dieTempC" ? "\u7ED3\u6E29 \xB0C" : "\u7535\u80FD mWh");
     update();
   }
   $("#fourth").onchange = () => layout(scope.layout);
@@ -13388,10 +13982,20 @@ function setupScope(app, ScopeController2, actions) {
     scope.setTimebase(base = el.dataset.base);
     update();
   };
+  function freezeEnvelope() {
+    if (envelope && !history && !frozen) {
+      frozen = true;
+      update();
+    }
+  }
   canvas.addEventListener("wheel", () => {
     base = null;
+    freezeEnvelope();
     update();
   }, { passive: true });
+  canvas.addEventListener("pointermove", () => {
+    if (scope.drag?.moved) freezeEnvelope();
+  });
   function arm() {
     const level = $("#level").valueAsNumber;
     const invalid = !Number.isFinite(level);
@@ -13405,11 +14009,23 @@ function setupScope(app, ScopeController2, actions) {
     if (invalid) put(lamp, "\u8BF7\u8F93\u5165\u6709\u6548\u9608\u503C");
   }
   $(".trigger-bar").oninput = arm;
+  function waveform(points, meta) {
+    if (envelope && (!http() || !points.length)) {
+      envelope = null;
+      if (!history) follow();
+    } else if (envelope && !history && !frozen) {
+      envelope.loadPoints(points);
+      bucketSpanMs = meta?.bucketSpanMs;
+      scope.snapshot = envelope;
+    }
+    update();
+  }
   function follow() {
     if (history) return;
     clearCursors();
+    frozen = false;
     scope.resume();
-    update();
+    if (envelope) waveform(app.waveformEnvelope, app.waveformMeta);
   }
   function resetLive() {
     app.buffer.clear();
@@ -13417,18 +14033,21 @@ function setupScope(app, ScopeController2, actions) {
   }
   function togglePause() {
     if (history) return;
-    if (scope.paused) follow();
+    if (paused()) follow();
+    else if (envelope) freezeEnvelope();
     else scope.pause();
-    if (app.page !== "scope") app.notify(scope.paused ? "\u793A\u6CE2\u5668\u5DF2\u6682\u505C" : "\u793A\u6CE2\u5668\u7EE7\u7EED\u91C7\u96C6");
+    if (app.page !== "scope") app.notify(paused() ? "\u793A\u6CE2\u5668\u5DF2\u6682\u505C" : "\u793A\u6CE2\u5668\u7EE7\u7EED\u91C7\u96C6");
   }
   async function load(file) {
     if (!file) return;
     if (file.size > 24 * 1024 * 1024 || !/\.(csv|json)$/i.test(file.name)) throw new Error("\u8BF7\u9009\u62E9 24 MB \u4EE5\u5185\u7684 CSV / JSON");
     const text = await file.text();
-    const points = /\.csv$/i.test(file.name) ? parseScopeCsv(text) : parseScopeJson(text).points;
+    const csv = /\.csv$/i.test(file.name);
+    const { points, meta } = csv ? { points: parseScopeCsv(text) } : parseScopeJson(text);
     if (!points.length || points.length > 6e4) throw new Error("\u56DE\u653E\u987B\u5305\u542B 1\u201360,000 \u4E2A\u91C7\u6837\u70B9");
     const snapshot = new ScopeRingBuffer(Math.max(1e3, points.length));
     snapshot.loadPoints(points);
+    replayEnvelope = csv ? points.length % 2 === 0 && points.every((p, i) => p.tsMs === points[i ^ 1].tsMs && p.dieTempC == null && !p.energyMwh && !p.chargeMah) : meta?.source === "envelope";
     history = true;
     scope.snapshot = snapshot;
     scope.trigger.rearm();
@@ -13449,6 +14068,10 @@ function setupScope(app, ScopeController2, actions) {
     load(e.dataTransfer.files[0]).catch(app.fail);
   };
   Object.assign(actions, {
+    "toggle-envelope": () => {
+      envelope = envelope ? null : new ScopeRingBuffer();
+      follow();
+    },
     pause: togglePause,
     follow,
     rearm: () => {
@@ -13467,11 +14090,15 @@ function setupScope(app, ScopeController2, actions) {
       follow();
     },
     csv: () => download("scope.csv", exportScopeCsv(scope.data)),
-    json: () => download("scope.json", exportScopeJson(scope.data, { layout: scope.layout, fourth: scope.fourth })),
+    json: () => download("scope.json", exportScopeJson(scope.data, {
+      layout: scope.layout,
+      fourth: scope.fourth,
+      source: extrema() ? "envelope" : void 0
+    })),
     png: () => saveUrl("scope.png", scope.exportPngDataUrl())
   });
   update();
-  return { scope, refs, resetLive, togglePause, update, layout };
+  return { scope, refs, resetLive, togglePause, update, layout, waveform };
 }
 function editor(id, spec, baseline, check2, errorId, badgeId) {
   const inputs = [...all("#" + id + " input")];
@@ -13568,13 +14195,183 @@ function setupControl(app, actions, wave) {
   });
   return form;
 }
-var bench = { status: "\u72B6\u6001", prev: "\u4E0A\u4E00\u9875", next: "\u4E0B\u4E00\u9875", lcd: "\u5C4F\u5E55\u6D4B\u8BD5", beep: "\u8702\u9E23\u6D4B\u8BD5" };
+var wifiModes = { off: "\u5173\u95ED Wi-Fi (OFF)", ap: "\u5F00\u542F\u70ED\u70B9 (AP)", sta: "\u8FDE\u63A5\u8DEF\u7531 (STA)" };
+var remoteTypes = { portable: "\u4FBF\u643A\u6309\u952E", estop: "\u5E38\u5728\u7EBF\u6025\u505C" };
+var usableIp = (p) => p?.ip && p.ip !== "0.0.0.0" ? p.ip : "";
+function wireless() {
+  return `<div class="two-columns wireless-grid">
+    <section class="f-card">${heading("wifi", "Wi-Fi \u7F51\u7EDC\u914D\u7F6E\u4E0E\u72B6\u6001")}
+      ${row("\u6A21\u5F0F", "wifiMode") + row("\u5F53\u524D SSID", "ssid")}
+      <div class="f-row"><span>IP \u5730\u5740</span><div class="toolbar">${readout("ip")}
+        ${button("copy-ip", icon("copy") + "\u590D\u5236 IP", "", "hidden")}</div></div>
+      ${row("\u672C\u673A MAC", "mac") + row("\u4FE1\u9053", "channel") + row("\u4FE1\u53F7 RSSI", "rssi") + row("AP \u5DF2\u8FDE\u5BA2\u6237\u7AEF\u6570", "staClients") + row("HTTP \u670D\u52A1", "httpStatus")}
+      <p class="card-note" id="usb-ip" hidden></p>
+      <div class="card-actions">${Object.entries(wifiModes).map(([key, label]) => device("wifi-" + key, label)).join("")}</div>
+      <form id="wifi-credentials" autocomplete="off">
+        <fieldset disabled>
+        <legend>\u7F51\u7EDC\u51ED\u636E</legend>
+        <p class="card-note">\u540D\u79F0\u6700\u591A 32 \u5B57\u8282\uFF0C\u5BC6\u7801\u4E3A 8\u201364 \u5B57\u8282\u3002\u7559\u7A7A\u4FDD\u7559\u539F\u5BC6\u7801\u3002</p>
+        ${["ap", "sta"].map((key, i) => `<div class="parameter-grid">
+          <label class="parameter-field"><span>${i ? "STA \u8DEF\u7531\u540D\u79F0" : "AP \u70ED\u70B9\u540D\u79F0"}</span>
+            <input name="${key}_ssid" spellcheck="false" autocapitalize="none"></label>
+          <label class="parameter-field"><span>${i ? "STA \u8DEF\u7531\u5BC6\u7801" : "AP \u5BC6\u7801"}</span>
+            <input name="${key}_pass" type="password" autocomplete="new-password"></label>
+          <label class="clear-pass"><input name="clear_${key}_pass" type="checkbox">
+            \u6E05\u9664 ${key.toUpperCase()} \u5BC6\u7801${i ? "" : "\uFF08\u6539\u4E3A\u5F00\u653E\uFF09"}</label>
+        </div>`).join("")}
+        <div class="card-actions">${device("wifi-save", "\u4FDD\u5B58\u51ED\u636E\u5E76\u5E94\u7528", "primary")}</div>
+        </fieldset>
+      </form>
+    </section>
+    <section class="f-card">${heading("network", "ESP-NOW \u9065\u63A7\u5668\u914D\u5BF9\u4E0E\u94FE\u8DEF")}
+      ${row("\u914D\u5BF9\u72B6\u6001", "paired")}
+      <div class="f-row"><span>\u914D\u5BF9\u7A97\u53E3</span><strong class="pill" id="pair-window" data-read="pairWindow"></strong></div>
+      ${row("\u9065\u63A7\u5668\u7C7B\u578B", "remoteType") + row("\u5BF9\u7AEF MAC", "remoteMac") + row("\u94FE\u8DEF\u72B6\u6001", "remoteLink") + row("\u4FE1\u53F7\u5F3A\u5EA6", "remoteRssi") + row("Session ID", "remoteSessionId") + row("ESP-NOW \u5C31\u7EEA\u6001", "espnow")}
+      <div class="lease">
+        <div class="slide-head"><label for="lease-progress">\u5FC3\u8DF3\u79DF\u7EA6</label>${readout("lease")}</div>
+        <progress id="lease-progress" value="0" max="1"></progress>
+      </div>
+      <div class="card-actions">${device("pair", "\u5F00\u542F\u914D\u5BF9\u7A97\u53E3 (30s)", "primary") + device("unpair", "\u5173\u95ED\u914D\u5BF9\u7A97\u53E3") + device("forget-remote", "\u89E3\u9664\u9065\u63A7\u914D\u5BF9", "danger")}</div>
+    </section>
+  </div>`;
+}
+function setupWireless(app, actions) {
+  const form = $("#wifi-credentials"), inputs = form.elements;
+  const hint = $("#usb-ip"), progress = $("#lease-progress"), copy = action("copy-ip");
+  let pairingUntil = 0, baseline;
+  for (const key of ["ap", "sta"]) {
+    const clear = inputs["clear_" + key + "_pass"], password = inputs[key + "_pass"];
+    clear.onchange = () => {
+      password.disabled = clear.checked;
+    };
+  }
+  function fill(settings2) {
+    baseline = { ap_ssid: settings2.ap_ssid, sta_ssid: settings2.sta_ssid };
+    for (const key of ["ap", "sta"]) {
+      const password = inputs[key + "_pass"], hasPassword = settings2["has_" + key + "_pass"];
+      inputs[key + "_ssid"].value = settings2[key + "_ssid"] ?? "";
+      inputs["clear_" + key + "_pass"].checked = password.disabled = false;
+      password.value = "";
+      password.placeholder = hasPassword == null ? "\u7559\u7A7A\u4FDD\u6301\u4E0D\u53D8" : hasPassword ? "\u5DF2\u8BBE\u7F6E\u5BC6\u7801\uFF0C\u7559\u7A7A\u4FDD\u6301\u4E0D\u53D8" : "\u672A\u8BBE\u7F6E\uFF08\u5F00\u653E\u7F51\u7EDC\uFF09";
+    }
+  }
+  function reset() {
+    pairingUntil = 0;
+    fill(app.online ? app.settings : {});
+  }
+  async function refreshSettings(link) {
+    const settings2 = await link.getSettings();
+    if (link !== app.link) return;
+    app.settings = settings2;
+    app.refresh();
+    return settings2;
+  }
+  async function configure(link, patch, label) {
+    if (app.latest.transportSource === "http" && !await app.confirm("\u4FEE\u6539\u7F51\u7EDC\u8BBE\u7F6E\u53EF\u80FD\u4E2D\u65AD\u5F53\u524D HTTP \u8FDE\u63A5\u3002\u8BF7\u786E\u8BA4\u80FD\u591F\u901A\u8FC7\u65B0\u7F51\u7EDC\u6216 USB \u91CD\u65B0\u8FDE\u63A5\u3002", label)) return;
+    if (app.link !== link) return;
+    await link.configureWifi(patch);
+    if (app.link !== link) return;
+    if (!patch.mode) fill({ ...app.settings, ...patch });
+    app.notify(label + " \xB7 \u5DF2\u5E94\u7528");
+    const updated = await refreshSettings(link);
+    if (updated && !patch.mode) fill(updated);
+  }
+  for (const mode2 in wifiModes) {
+    actions["wifi-" + mode2] = (link) => configure(link, { enabled: mode2 !== "off", mode: mode2 }, wifiModes[mode2]);
+  }
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    action("wifi-save").click();
+  };
+  actions["wifi-save"] = (link) => {
+    const patch = buildWifiCredentialPatch({
+      apSsid: inputs.ap_ssid.value,
+      apPass: inputs.ap_pass.value,
+      clearApPass: inputs.clear_ap_pass.checked,
+      staSsid: inputs.sta_ssid.value,
+      staPass: inputs.sta_pass.value,
+      clearStaPass: inputs.clear_sta_pass.checked,
+      baseline
+    });
+    if (!Object.keys(patch).length) return app.notify("\u7F51\u7EDC\u51ED\u636E\u6CA1\u6709\u53D8\u66F4");
+    return configure(link, patch, "\u4FDD\u5B58\u51ED\u636E\u5E76\u5E94\u7528");
+  };
+  actions["copy-ip"] = async () => {
+    const ip2 = usableIp(app.latest);
+    if (!ip2) return;
+    await copyText(ip2);
+    app.notify("\u5DF2\u590D\u5236 IP \u5730\u5740");
+  };
+  for (const key of ["pair", "unpair"]) actions[key] = async (link) => {
+    const open = key === "pair";
+    await link.setPairing(open);
+    if (link !== app.link) return;
+    pairingUntil = open ? performance.now() + 3e4 : 0;
+    app.notify(open ? "\u5DF2\u8BF7\u6C42\u5F00\u542F\u914D\u5BF9\u7A97\u53E3" : "\u5DF2\u8BF7\u6C42\u5173\u95ED\u914D\u5BF9\u7A97\u53E3");
+    app.refresh();
+  };
+  actions["forget-remote"] = async (link) => {
+    if (!await app.confirm("\u5C06\u5173\u95ED\u914D\u5BF9\u7A97\u53E3\u5E76\u5220\u9664\u5DF2\u4FDD\u5B58\u7684\u9065\u63A7\u5668\u3002\u518D\u6B21\u4F7F\u7528\u524D\u9700\u8981\u91CD\u65B0\u914D\u5BF9\u3002", "\u89E3\u9664\u9065\u63A7\u914D\u5BF9")) return;
+    if (link !== app.link) return;
+    await link.forgetRemote();
+    if (link !== app.link) return;
+    pairingUntil = 0;
+    await refreshSettings(link);
+    if (link === app.link) app.notify("\u5DF2\u89E3\u9664\u9065\u63A7\u914D\u5BF9");
+  };
+  function render2(p) {
+    const ip2 = usableIp(p);
+    copy.hidden = !ip2;
+    hint.hidden = !(ip2 && p.transportSource === "usb" && p.wifiEnabled);
+    if (!hint.hidden) put(hint, ip2 + " \xB7 \u53EF\u5728\u672C\u5730 HTTP \u5DE5\u4F5C\u53F0\u4F7F\u7528\u6B64 IP \u8FDE\u63A5");
+    const lease = p?.remoteLeaseActive || p?.remoteMode === "estop";
+    const timeout = app.settings.remote_lease_ms;
+    progress.hidden = !p || !(timeout > 0);
+    if (!progress.hidden) {
+      progress.max = timeout;
+      progress.value = lease ? p.remoteLeaseRemainingMs : 0;
+    }
+    if (!p) return {};
+    const remaining = Math.ceil((pairingUntil - performance.now()) / 1e3);
+    const type = remoteTypes[p.remoteMode];
+    return {
+      wifiMode: p.wifiEnabled ? p.wifiMode.toUpperCase() : "OFF",
+      ssid: p.ssid || null,
+      ip: ip2 || null,
+      mac: p.mac || null,
+      channel: p.channel || app.settings.espnow_channel,
+      rssi: p.rssi ? p.rssi + " dBm" : null,
+      staClients: p.staClients,
+      httpStatus: p.httpRunning ? "\u8FD0\u884C\u4E2D" : "\u5DF2\u505C\u6B62",
+      paired: p.remotePaired ? "\u5DF2\u914D\u5BF9" : "\u672A\u914D\u5BF9",
+      pairWindow: !p.pairingActive ? "\u5173\u95ED" : remaining > 0 ? `\u5F00\u542F\u4E2D \xB7 \u5269\u4F59 ${remaining}s` : "\u5F00\u542F\u4E2D",
+      remoteType: type ? type + "\u5F00\u5173" : "\u672A\u8FDE\u63A5",
+      remoteMac: p.remoteMac || null,
+      remoteLink: p.remoteLinked ? "\u5728\u7EBF" : "\u79BB\u7EBF",
+      remoteRssi: p.remoteRssi ? p.remoteRssi + " dBm" : null,
+      remoteSessionId: p.remoteSessionId,
+      espnow: p.espnowReady ? "\u5DF2\u5C31\u7EEA" : "\u672A\u5C31\u7EEA",
+      lease: lease ? `${p.remoteLeaseRemainingMs} ms / ${timeout ?? "\u2014"} ms` : timeout ? `\u672A\u6FC0\u6D3B \xB7 0 ms / ${timeout} ms` : "\u672A\u6FC0\u6D3B"
+    };
+  }
+  return { reset, render: render2 };
+}
+var displayActions = {
+  rotate: "\u5C4F\u5E55\u65CB\u8F6C 90\xB0\u2194270\xB0",
+  prev: "\u4E0A\u4E00\u9875",
+  next: "\u4E0B\u4E00\u9875",
+  diag_toggle: "\u5207\u6362\u5F69\u6761\u8BCA\u65AD",
+  diag_off: "\u9000\u51FA\u8BCA\u65AD",
+  reinit: "LCD \u91CD\u521D\u59CB\u5316",
+  beep: "\u8702\u9E23\u5668\u6D4B\u8BD5"
+};
 function calibrate() {
   return `<section class="f-card">
       ${heading("eq", "\u6821\u51C6\u53C2\u6570", '<span class="pill" id="cal-dirty"></span>')}
+      <div class="shunt-info detail-grid">${cells({ nominal: "\u6807\u79F0\u5206\u6D41", equivalent: "\u5F53\u524D\u7B49\u6548\u5206\u6D41", shuntMv: "\u539F\u59CB\u5206\u6D41\u7535\u538B" })}</div>
       ${fields2("calibration", calFields)}
       <p class="bad" id="cal-error"></p>
-      <div class="card-actions">${button("undo-cal", "\u64A4\u9500\u53D8\u66F4") + device("read-cal", "\u8BFB\u53D6\u6821\u51C6") + device("apply-cal", "\u5199\u5165\u6821\u51C6", "primary")}</div>
+      <div class="card-actions">${device("reset-cal", "\u6062\u590D\u9ED8\u8BA4\u6821\u51C6 (gain=1, offset=0)") + button("undo-cal", "\u64A4\u9500\u53D8\u66F4") + device("read-cal", "\u8BFB\u53D6\u6821\u51C6") + device("apply-cal", "\u5199\u5165\u6821\u51C6", "primary")}</div>
     </section>
     <div class="wizard-grid">
       <section class="wizard-card"><span class="step-icon">${icon("crosshair")}</span>
@@ -13591,21 +14388,29 @@ function calibrate() {
         <output id="result-${key}" class="subtle">\u4F7F\u7528\u5DF2\u5199\u5165\u7684\u6821\u51C6\u53C2\u6570\u8BA1\u7B97</output>
         ${device("gain-" + key, "\u53CD\u7B97\u5E76\u586B\u5165\u589E\u76CA")}</section>`).join("")}
     </div>
-    <div class="two-columns">
-      <section class="f-card">${heading("wifi", "Wi-Fi \u4E0E ESP-NOW")}
-        ${row("Wi-Fi", "wifi") + row("\u9065\u63A7\u5668", "remote") + row("\u4FE1\u9053", "channel")}
-        <div class="card-actions">${["off", "ap", "sta"].map((mode2) => device("wifi-" + mode2, "Wi-Fi " + mode2.toUpperCase())).join("")}
-          ${device("pair", "\u6253\u5F00\u914D\u5BF9\u7A97\u53E3") + device("unpair", "\u5173\u95ED\u914D\u5BF9\u7A97\u53E3")}</div>
-      </section>
-      <section class="f-card">${heading("display", "\u672C\u673A\u5C4F\u5E55\u8BCA\u65AD")}
-        <p class="card-note">\u914D\u5BF9\u3001bench \u547D\u4EE4\u4E0E\u7EC8\u7AEF\u4EC5\u9650 USB \u6216\u6F14\u793A\u6A21\u5F0F\u3002\u547D\u4EE4\u56DE\u663E\u89C1\u4E0B\u65B9\u7EC8\u7AEF\u3002</p>
-        <div class="card-actions">${Object.entries(bench).map(([key, name]) => device("bench-" + key, name)).join("")}</div>
-      </section>
-    </div>
-    <section class="f-card">${heading("terminal", "\u4E32\u53E3\u7EC8\u7AEF", `<div class="toolbar">
+    <section class="f-card">${heading("display", "ST7789 \u672C\u673A\u5C4F\u5E55\u4E0E\u7CFB\u7EDF\u8BCA\u65AD", device("refresh-diagnostics", "\u7ACB\u5373\u5237\u65B0"))}
+      <p class="card-note" id="diagnostics-error" role="status" hidden></p>
+      <div class="detail-grid">${cells({
+    uptime: "\u8FD0\u884C\u65F6\u95F4",
+    lcdReady: "LCD \u5C31\u7EEA",
+    lcdRotation: "\u5C4F\u5E55\u65B9\u5411",
+    displayPage: "\u663E\u793A\u6A21\u5F0F / \u5F53\u524D\u9875",
+    fps: "\u5E27\u7387",
+    frameMs: "\u5E27\u8017\u65F6",
+    frames: "\u603B\u5E27\u6570",
+    renderErrors: "\u6E32\u67D3\u9519\u8BEF / \u9519\u8BEF\u7801 / \u5931\u8D25\u884C",
+    resetReason: "\u590D\u4F4D\u539F\u56E0",
+    clicks: "\u5DE6 / \u53F3\u952E\u8BA1\u6570",
+    stack: "UI / Input \u4EFB\u52A1\u6808\u4F59\u91CF",
+    lowMask: "\u6309\u952E\u4F4E\u7535\u5E73\u63A9\u7801"
+  })}</div>
+      <div class="card-actions">${Object.entries(displayActions).map(([key, name]) => device("display-" + key, name)).join("")}</div>
+    </section>
+    <section class="f-card">${heading("terminal", "\u4E32\u53E3\u539F\u59CB\u7EC8\u7AEF", `<div class="toolbar">
       <input type="search" id="terminal-filter" placeholder="\u7B5B\u9009\u6536\u53D1\u5185\u5BB9" aria-label="\u7B5B\u9009\u6536\u53D1\u5185\u5BB9">
       <label><input id="autoscroll" type="checkbox" checked> \u81EA\u52A8\u6EDA\u5C4F</label>
       ${button("copy-terminal", "\u590D\u5236") + button("clear-terminal", "\u6E05\u7A7A")}</div>`)}
+      <p class="card-note" id="terminal-note" hidden>\u539F\u59CB\u4E32\u53E3\u7EC8\u7AEF\u4EC5\u9650 USB \u8FDE\u63A5\u6216\u6F14\u793A\u6A21\u5F0F\uFF1B\u4E0A\u65B9\u7ED3\u6784\u5316\u5C4F\u5E55\u8BCA\u65AD\u3001Wi-Fi \u914D\u7F51\u4E0E\u9065\u63A7\u914D\u5BF9\u5DF2\u5168\u9762\u652F\u6301 Wi-Fi HTTP\u3002</p>
       <div class="console-box" id="terminal" tabindex="0"></div>
       <form class="console-input"><input id="command" autocomplete="off" spellcheck="false" placeholder="CLI / JSON-line\uFF0C\u4F8B\u5982 bench status" aria-label="\u4E32\u53E3\u547D\u4EE4">
         ${device("send", "\u53D1\u9001", "primary")}</form>
@@ -13633,6 +14438,24 @@ function setupCalibration(app, actions) {
   }
   function render2() {
     if (sampling) put(result, "\u91C7\u6837\u4E2D \xB7 " + sampling.points.length + " \u70B9");
+    const d = app.diagnostics, error = $("#diagnostics-error");
+    error.hidden = !app.diagnosticsError;
+    if (!error.hidden) put(error, "\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\u8BCA\u65AD\uFF0C\u65E7\u7248\u56FA\u4EF6\u53EF\u80FD\u4E0D\u652F\u6301\u6B64\u529F\u80FD\u3002" + app.diagnosticsError);
+    if (!d || app.diagnosticsError) return {};
+    return {
+      uptime: formatDurationHms(d.uptimeMs),
+      lcdReady: d.ready ? "\u662F" : "\u5426",
+      lcdRotation: d.rotation + "\xB0",
+      displayPage: d.mode + " / " + d.page,
+      fps: d.fps + " FPS",
+      frameMs: d.frameMs + " ms",
+      frames: d.frames,
+      renderErrors: `${d.errors} / ${d.lastError} / ${d.failedY}`,
+      resetReason: d.resetReason,
+      clicks: d.leftClicks + " / " + d.rightClicks,
+      stack: d.uiStackFree + " / " + d.inputStackFree + " B",
+      lowMask: d.lowMask
+    };
   }
   function finishZero() {
     const { points, mode: mode2 } = sampling;
@@ -13689,18 +14512,26 @@ function setupCalibration(app, actions) {
     if (link !== app.link) return;
     app.calibration = next;
     reset();
+    app.refresh();
+  }
+  async function write(link, cal, message, title) {
+    if (!await app.confirm(message, title) || link !== app.link) return;
+    await link.updateCalibration(cal);
+    if (link !== app.link) return;
+    await read(link);
+    if (link === app.link) app.notify("\u5DF2\u5199\u5165\u5E76\u91CD\u65B0\u8BFB\u53D6\u6821\u51C6\u53C2\u6570");
   }
   Object.assign(actions, {
     "read-cal": read,
     "undo-cal": reset,
-    "apply-cal": async (link) => {
-      const cal = form.read();
-      if (!await app.confirm("\u6821\u51C6\u4F1A\u5F71\u54CD\u6D4B\u91CF\u4E0E\u4FDD\u62A4\u5224\u65AD\uFF0C\u8BF7\u786E\u8BA4\u53C2\u8003\u503C\u53CA\u504F\u79FB\u91CF\u3002", "\u5199\u5165\u6821\u51C6")) return;
-      if (link !== app.link) return;
-      await link.updateCalibration(cal);
-      await read(link);
-      if (link === app.link) app.notify("\u5DF2\u5199\u5165\u5E76\u91CD\u65B0\u8BFB\u53D6\u6821\u51C6\u53C2\u6570");
-    },
+    "apply-cal": (link) => write(link, form.read(), "\u6821\u51C6\u4F1A\u5F71\u54CD\u6D4B\u91CF\u4E0E\u4FDD\u62A4\u5224\u65AD\uFF0C\u8BF7\u786E\u8BA4\u53C2\u8003\u503C\u53CA\u504F\u79FB\u91CF\u3002", "\u5199\u5165\u6821\u51C6"),
+    "reset-cal": (link) => write(
+      link,
+      { shunt_gain: 1, voltage_gain: 1, current_offset_a: 0, voltage_offset_v: 0 },
+      "\u5C06\u8986\u76D6\u8BBE\u5907\u6821\u51C6\u53C2\u6570\uFF0C\u7535\u6D41\u4E0E\u7535\u538B\u589E\u76CA\u5747\u8BBE\u4E3A 1\uFF0C\u504F\u79FB\u5747\u8BBE\u4E3A 0\u3002\u6B64\u64CD\u4F5C\u4F1A\u5F71\u54CD\u6D4B\u91CF\u4E0E\u4FDD\u62A4\u5224\u65AD\u3002",
+      "\u6062\u590D\u9ED8\u8BA4\u6821\u51C6"
+    ),
+    "refresh-diagnostics": () => app.refreshDiagnostics(true),
     zero: () => {
       checkCalibration(app.calibration);
       if (sampling) return;
@@ -13712,17 +14543,12 @@ function setupCalibration(app, actions) {
     "gain-current": () => gain("current", app.latest.currentA, "shunt_gain", "current_offset_a"),
     "gain-voltage": () => gain("voltage", app.latest.voltageV, "voltage_gain", "voltage_offset_v")
   });
-  for (const mode2 of ["off", "ap", "sta"]) actions["wifi-" + mode2] = async (link) => {
-    if (app.latest.transportSource === "http" && !await app.confirm("\u4FEE\u6539 Wi-Fi \u6A21\u5F0F\u53EF\u80FD\u4E2D\u65AD\u5F53\u524D HTTP \u8FDE\u63A5\u3002", "\u5207\u6362 Wi-Fi")) return;
+  for (const key in displayActions) actions["display-" + key] = async (link) => {
+    await link.controlDisplay(key);
     if (link !== app.link) return;
-    await link.setWifi(mode2);
-    app.notify("\u5DF2\u8BF7\u6C42 Wi-Fi " + mode2.toUpperCase());
+    app.notify(displayActions[key] + " \xB7 \u5DF2\u6267\u884C");
+    await app.refreshDiagnostics(true);
   };
-  for (const key of ["pair", "unpair"]) actions[key] = async (link) => {
-    await link.setPairing(key === "pair");
-    app.notify(key === "pair" ? "\u5DF2\u8BF7\u6C42\u5F00\u542F\u914D\u5BF9\u7A97\u53E3" : "\u5DF2\u8BF7\u6C42\u5173\u95ED\u914D\u5BF9\u7A97\u53E3");
-  };
-  for (const key in bench) actions["bench-" + key] = (link) => link.sendBench(key);
   return { reset, sample, render: render2, cancelZero, get sampling() {
     return !!sampling;
   } };
@@ -13786,7 +14612,7 @@ function setupTerminal(app, actions) {
     send: async (link) => {
       const text = input.value.trim();
       if (!text) return;
-      if (new TextEncoder().encode(text).length > 256) throw new Error("\u6BCF\u6761\u547D\u4EE4\u9650\u5355\u884C 256 \u5B57\u8282");
+      if (new TextEncoder().encode(text).length > 384) throw new Error("\u6BCF\u6761\u547D\u4EE4\u9650\u5355\u884C 384 \u5B57\u8282");
       const json = text.startsWith("{") ? JSON.parse(text) : null;
       if (/^on(?:\s|$)/i.test(text) || String(json?.cmd).toLowerCase() === "output" && json.enabled === true) {
         if (!await app.confirm("\u6B64\u547D\u4EE4\u5C06\u76F4\u63A5\u5F00\u901A\u8F93\u51FA\uFF0C\u8BF7\u5148\u6838\u5BF9\u63A5\u7EBF\u548C\u8D1F\u8F7D\u3002", "\u53D1\u9001\u5F00\u901A\u547D\u4EE4")) return;
@@ -13959,21 +14785,46 @@ function setupPreferences(app) {
 function flash() {
   return '<div class="two-columns"><section id="flasher" class="f-card"></section><section id="splash" class="f-card"></section></div>';
 }
-function telemetry(p) {
+function wifiSummary(p) {
+  if (!p.wifiEnabled) return "\u5DF2\u5173\u95ED";
+  const network = [p.wifiMode.toUpperCase(), p.ssid, usableIp(p)].filter(Boolean).join(" \xB7 ");
+  if (p.wifiMode === "ap") return network + " \xB7 " + p.staClients + " \u8BBE\u5907";
+  return p.rssi ? network + " (" + p.rssi + " dBm)" : network;
+}
+function telemetry(p, settings2, calibration) {
   if (!p) return { state: "\u672A\u8FDE\u63A5" };
+  const shunt = boardShuntInfo(p.board, calibration.shunt_gain);
+  const model = shunt.label + " \xB7 " + (shunt.sensorName ?? p.sensor);
+  const remote = [remoteTypes[p.remoteMode], p.remoteLinked ? "\u5728\u7EBF" : p.remotePaired ? "\u5DF2\u914D\u5BF9 \xB7 \u79BB\u7EBF" : "\u672A\u914D\u5BF9"];
+  if (p.remoteLeaseActive) remote.push("\u79DF\u7EA6 " + format(p.remoteLeaseRemainingMs / 1e3, 1) + " s");
   const values = {
     state: p.state,
     output: p.outputEnabled ? "\u5DF2\u5F00\u901A" : "\u5DF2\u5173\u65AD",
     source: p.source,
-    wifi: p.wifiEnabled ? [p.wifiMode.toUpperCase(), p.ip].filter(Boolean).join(" \xB7 ") : "\u5DF2\u5173\u95ED",
-    channel: p.channel || null,
-    remote: p.remoteLinked ? "\u5DF2\u8FDE\u63A5" : p.remotePaired ? "\u5DF2\u914D\u5BF9 \xB7 \u79BB\u7EBF" : "\u672A\u914D\u5BF9",
+    wifi: wifiSummary(p),
+    remote: remote.filter(Boolean).join(" \xB7 "),
+    hardware: shunt.nominalMohm ? `${model} (${shunt.nominalMohm} m\u03A9)` : model,
+    nominal: `${format(shunt.nominalMohm)} m\u03A9 (${model})`,
+    equivalent: format(shunt.equivalentMohm, 4) + " m\u03A9",
+    shuntMv: format(p.shuntVoltageV * 1e3, 3) + " mV",
+    sensorStatus: p.sensorOnline ? "\u5728\u7EBF" : "\u79BB\u7EBF",
+    onDuration: formatDurationHms(p.onDurationMs),
+    sampleRates: `${format(p.effectiveHz, 1)} / ${format(p.pollHz, 1)} Hz`,
+    rotation: p.rotation + "\xB0",
+    enableEpoch: p.enableEpoch,
+    activeRuntime: formatDurationHms(p.activeRuntimeMs),
+    validSamples: p.validSamples,
+    confirmed: p.localConfirmed ? "\u662F" : "\u5426",
+    leaseRequired: settings2.remote_estop_lease_required == null ? null : settings2.remote_estop_lease_required ? "\u5DF2\u542F\u7528" : "\u672A\u542F\u7528",
     fault: p.fault === "NONE" ? "\u65E0" : p.fault,
     advice: FAULT_CODE_LABELS[p.fault] ?? "\u8BF7\u68C0\u67E5\u8BBE\u5907",
     charge: format(p.chargeMah, 2) + " mAh",
     energyMwh: format(p.energyMwh, 2),
     temperature: p.hasDieTemp ? "\u7ED3\u6E29 " + format(p.dieTempC, 2) + " \xB0C" : "\u65E0\u7ED3\u6E29\u6570\u636E"
   };
+  for (const key of ["ocp_debounce_ms", "ovp_debounce_ms", "uvp_debounce_ms", "sensor_stale_timeout_ms", "enable_min_interval_ms", "otp_ext_c"]) {
+    if (Number.isFinite(settings2[key])) values[key] = settings2[key] + (key === "otp_ext_c" ? " \xB0C" : " ms");
+  }
   if (p.valid) {
     values.voltageV = format(p.voltageV);
     values.currentA = format(p.currentA);
@@ -13987,12 +14838,11 @@ function telemetry(p) {
     values.faultPeak = format(p.faultPeak) + unit;
     values.faultThreshold = format(p.faultThreshold) + unit;
     values.cleared = p.conditionCleared ? "\u662F" : "\u5426";
-    values.confirmed = p.transportSource === "usb" ? "\u672A\u4E0A\u62A5" : p.localConfirmed ? "\u662F" : "\u5426";
   }
   return values;
 }
 function mountPages(app, ScopeController2) {
-  const templates = { overview, scope: scopeView, control, calibrate, flash, settings };
+  const templates = { overview, scope: scopeView, control, wireless, calibrate, flash, settings };
   const actions = {}, content = $("#content");
   const readings = {};
   for (const [id, template] of Object.entries(templates)) {
@@ -14008,6 +14858,7 @@ function mountPages(app, ScopeController2) {
   const drawOverview = overviewRenderer(app);
   const wave = setupScope(app, ScopeController2, actions);
   const protection = setupControl(app, actions, wave);
+  const radio = setupWireless(app, actions);
   const cal = setupCalibration(app, actions);
   const terminal = setupTerminal(app, actions);
   const appendLog = setupLogs(app, actions);
@@ -14016,20 +14867,25 @@ function mountPages(app, ScopeController2) {
   mountFlashPanel($("#flasher"), { claimSerial: app.claimSerial, releaseSerial: app.releaseSerial, record: app.record });
   mountSplashPanel($("#splash"), { download, notify: app.notify });
   protection.fill();
+  radio.reset();
   cal.reset();
   const devices = all("[data-device]"), command = $("#command"), empty = $(".scope-canvas .chart-empty");
   const pending2 = /* @__PURE__ */ new Set();
   function buttons() {
     const online = app.online && !app.busy, serial = online && !!app.link.sendRawLine;
     command.disabled = !serial;
+    $("#terminal-note").hidden = app.latest?.transportSource !== "http";
+    const configuring = [...pending2].some((key) => key.startsWith("wifi-"));
+    $("#wifi-credentials fieldset").disabled = !online || configuring;
     for (const el of devices) {
       const key = el.dataset.do;
       let disabled = !online || pending2.has(key);
       if (key === "enable") disabled ||= app.latest?.state !== "OFF";
       if (key === "clear") disabled ||= app.latest?.state !== "FAULT_LATCHED";
       if (key === "mute") put(el, app.settings.buzzer_mute ?? app.latest?.buzzerMuted ? "\u6062\u590D\u8702\u9E23\u5668" : "\u8702\u9E23\u5668\u9759\u97F3");
-      if (key.startsWith("bench-") || ["pair", "unpair", "send"].includes(key)) disabled ||= !serial;
-      if (["zero", "apply-cal", "read-cal", "gain-current", "gain-voltage"].includes(key)) disabled ||= cal.sampling;
+      if (key === "send") disabled ||= !serial;
+      if (key.startsWith("wifi-")) disabled ||= configuring;
+      if (["zero", "apply-cal", "reset-cal", "read-cal", "gain-current", "gain-voltage"].includes(key)) disabled ||= cal.sampling;
       if (el.disabled !== disabled) el.disabled = disabled;
     }
   }
@@ -14062,9 +14918,11 @@ function mountPages(app, ScopeController2) {
     preferences2();
     buttons();
     wave.refs();
+    wave.update();
   }
   function connected() {
     protection.fill();
+    radio.reset();
     cal.reset();
     if (!app.latest.hasDieTemp) {
       $("#fourth").value = "energyMwh";
@@ -14073,6 +14931,8 @@ function mountPages(app, ScopeController2) {
   }
   function disconnected() {
     cal.cancelZero();
+    radio.reset();
+    wave.waveform([], null);
     pending2.clear();
   }
   function sample(point) {
@@ -14088,18 +14948,16 @@ function mountPages(app, ScopeController2) {
       buttons();
     }
     if (!readings[page]?.length) return;
-    const values = telemetry(point);
-    values.channel ??= point && app.settings.espnow_channel;
+    const values = telemetry(point, app.settings, app.calibration);
+    if (page === "wireless") Object.assign(values, radio.render(point));
+    if (page === "calibrate") Object.assign(values, cal.render());
     for (const el of readings[page]) {
       const key = el.dataset.read;
       put(el, values[key]);
       if (key === "state" && el.dataset.state !== values.state) el.dataset.state = values.state;
     }
     if (page === "overview") drawOverview();
-    if (page === "calibrate") {
-      cal.render();
-      terminal.flush();
-    }
+    if (page === "calibrate") terminal.flush();
   }
   return {
     scope: wave.scope,
@@ -14111,7 +14969,8 @@ function mountPages(app, ScopeController2) {
     connected,
     disconnected,
     resetLive: wave.resetLive,
-    togglePause: wave.togglePause
+    togglePause: wave.togglePause,
+    waveform: wave.waveform
   };
 }
 
@@ -14125,6 +14984,7 @@ var stop = $2("#global-stop");
 var modal = $2("#modal-root");
 var nav = [...document.querySelectorAll(".nav-item")];
 var prefKey = "studio.connection.v1";
+var previewCommand = $2("#mixed-content-banner code").textContent;
 var transports = { usb: SerialTransport, demo: DemoTransport, http: HttpTransport };
 function preferences() {
   let saved;
@@ -14150,6 +15010,10 @@ var AppStore = class {
   busy = false;
   flashing = false;
   constructor() {
+    this.resetSessionData();
+    this.setRecentIps(loadRecentIps());
+    const address2 = defaultDeviceIp(globalThis.location);
+    if (address2 !== ip.placeholder) ip.value = address2;
     interval.value = this.prefs.intervalMs;
     this.pages = mountPages(this, ScopeController);
     this.scope = this.pages.scope;
@@ -14247,13 +15111,31 @@ var AppStore = class {
     });
     this.notify("\u6B63\u5728\u7D27\u6025\u5173\u65AD\u8F93\u51FA", "warn");
   }
+  setRecentIps(addresses) {
+    this.recentIps = [.../* @__PURE__ */ new Set([...addresses, "192.168.4.1"])];
+    $2("#recent-ips").replaceChildren(...this.recentIps.map((address2) => new Option(address2, address2)));
+  }
+  getMixedContentState() {
+    let message = null;
+    if (mode.value === "http") {
+      try {
+        message = detectMixedContent(ip.value || ip.placeholder);
+      } catch {
+      }
+    }
+    return { blocked: !!message, command: previewCommand, message };
+  }
   sync() {
     const demo = this.online && mode.value === "demo";
     const status = this.online ? "\u5DF2\u8FDE\u63A5" : this.busy ? "\u5904\u7406\u4E2D" : this.retry ? "\u7B49\u5F85\u91CD\u8FDE" : "\u672A\u8FDE\u63A5";
     mode.disabled = ip.disabled = this.busy || this.online;
     interval.disabled = this.busy;
     ip.hidden = mode.value !== "http";
-    connect.disabled = this.busy || this.flashing && mode.value === "usb";
+    const { blocked, message } = this.getMixedContentState();
+    $2("#mixed-content-banner").hidden = !blocked;
+    $2("#mixed-content-msg").textContent = message ?? "";
+    $2("[data-action=switch-usb]").disabled = mode.disabled;
+    connect.disabled = this.busy || blocked && !this.online && !this.retry || this.flashing && mode.value === "usb";
     connect.textContent = this.online ? "\u65AD\u5F00" : this.retry ? "\u53D6\u6D88\u91CD\u8FDE" : "\u8FDE\u63A5";
     stop.disabled = !this.link || !(this.online || this.latest);
     $2("#connection-dot").className = "connection-dot" + (this.online ? " online" : this.busy || this.retry ? " pending" : "");
@@ -14270,6 +15152,47 @@ var AppStore = class {
       this.frame = null;
       this.pages.render(this.page, this.latest);
     });
+  }
+  resetSessionData() {
+    this.waveformEnvelope = [];
+    this.waveformMeta = null;
+    this.waveformSource = "live";
+    this.diagnostics = null;
+    this.diagnosticsError = null;
+    this.diagnosticsBusy = false;
+    this.nextDiagnostics = 0;
+    clearTimeout(this.diagnosticsTimer);
+  }
+  receiveWaveform(points, meta) {
+    this.waveformEnvelope = points;
+    this.waveformMeta = meta;
+    this.waveformSource = points.length ? "envelope" : "live";
+    this.pages.waveform?.(points, meta);
+  }
+  async refreshDiagnostics(force = false) {
+    clearTimeout(this.diagnosticsTimer);
+    const link = this.link;
+    if (!this.online || this.page !== "calibrate" || this.diagnosticsBusy) return;
+    const now = performance.now();
+    if (force || now >= this.nextDiagnostics) {
+      this.diagnosticsBusy = true;
+      this.nextDiagnostics = now + 1e3;
+      try {
+        const diagnostics = await link.getDiagnostics();
+        if (link !== this.link) return;
+        this.diagnostics = diagnostics;
+        this.diagnosticsError = null;
+      } catch (error) {
+        if (link !== this.link) return;
+        this.diagnosticsError = error.message || String(error);
+      } finally {
+        if (link === this.link) this.diagnosticsBusy = false;
+      }
+      this.refresh();
+    }
+    if (this.online && this.page === "calibrate") {
+      this.diagnosticsTimer = setTimeout(() => this.refreshDiagnostics(), Math.max(0, this.nextDiagnostics - performance.now()));
+    }
   }
   receive(point) {
     const prev = this.latest;
@@ -14306,6 +15229,7 @@ var AppStore = class {
     this.busy = true;
     this.frames = 0;
     this.latest = null;
+    this.resetSessionData();
     $2("#error-report").hidden = true;
     let failures = 0, reconnectPort = port;
     const active = () => this.link === link;
@@ -14321,6 +15245,9 @@ var AppStore = class {
         if (!active()) return;
         failures = 0;
         this.receive(point);
+      },
+      onWaveform: (points, meta) => {
+        if (active()) this.receiveWaveform(points, meta);
       },
       onLine: this.pages.line,
       onText: (line) => this.pages.line("rx", line),
@@ -14340,14 +15267,17 @@ var AppStore = class {
         scenario: this.scenario
       });
       reconnectPort = link.session?.port;
+      if (kind === "http") this.setRecentIps(saveRecentIp(link.session.origin));
       this.online = true;
       this.settings = initial.settings ?? {};
       this.calibration = initial.calibration ?? {};
       this.pages.connected();
+      this.refreshDiagnostics();
       this.notify(mode.selectedOptions[0].text + " \u5DF2\u8FDE\u63A5");
     } catch (error) {
       await link.disconnect().catch(this.fail);
       this.link = this.latest = null;
+      this.resetSessionData();
       if (error.name === "NotFoundError") this.fail(error);
       else this.diagnose("LINK", "\u8FDE\u63A5\u5931\u8D25", error.message);
       if (retrying) this.scheduleRetry(port);
@@ -14365,6 +15295,7 @@ var AppStore = class {
     this.online = false;
     this.link = null;
     this.latest = null;
+    this.resetSessionData();
     this.pages.disconnected();
     this.sync();
     try {
@@ -14425,6 +15356,7 @@ var AppStore = class {
   }
   navigate(page) {
     this.page = page;
+    this.refreshDiagnostics();
     for (const el of nav) {
       const selected = el.dataset.page === page;
       el.classList.toggle("active", selected);
@@ -14457,7 +15389,7 @@ var AppStore = class {
       if (e.code === "Space") {
         e.preventDefault();
         this.pages.togglePause();
-      } else if (/^[1-6]$/.test(e.key)) this.navigate(nav[+e.key - 1].dataset.page);
+      } else if (/^[1-9]$/.test(e.key) && +e.key <= nav.length) this.navigate(nav[+e.key - 1].dataset.page);
     }, true);
     mode.onchange = ip.oninput = () => {
       this.cancelRetry();
@@ -14468,6 +15400,12 @@ var AppStore = class {
     stop.onclick = () => this.emergencyStop();
     $2("#theme-toggle").onclick = toggleTheme;
     $2("[data-action=demo-off]").onclick = () => this.disconnect().catch(this.fail);
+    $2("[data-action=copy-preview]").onclick = () => copyText(previewCommand).then(() => this.notify("\u672C\u5730\u542F\u52A8\u547D\u4EE4\u5DF2\u590D\u5236"), this.fail);
+    $2("[data-action=switch-usb]").onclick = () => {
+      mode.value = "usb";
+      mode.onchange();
+      connect.focus();
+    };
     $2("[data-action=copy-error]").onclick = () => copyText(JSON.stringify(this.report, null, 2)).then(() => this.notify("\u8BCA\u65AD\u5DF2\u590D\u5236"), this.fail);
     $2("[data-action=export-error]").onclick = () => download("fault.json", this.report);
     $2("[data-action=dismiss-error]").onclick = () => {
@@ -14478,6 +15416,7 @@ var AppStore = class {
       const now = performance.now();
       $2("#bottom-clock").textContent = (/* @__PURE__ */ new Date()).toLocaleTimeString("zh-CN", { hour12: false });
       if (this.online) $2("#link-rate").textContent = Math.round(this.frames * 1e3 / (now - last)) + " Hz";
+      if (this.page === "wireless" && this.latest?.pairingActive) this.refresh();
       last = now;
       this.frames = 0;
     };

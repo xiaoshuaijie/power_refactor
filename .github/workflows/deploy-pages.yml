@@ -1,12 +1,22 @@
 name: Deploy Power Sample Studio
 
-on:
+'on':
   push:
     branches: [main]
     paths:
       - 'web/**'
+      - 'tools/**'
       - '.github/workflows/deploy-pages.yml'
+  workflow_run:
+    workflows: ['Build & Release']
+    types: [completed]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag (defaults to latest release)'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -17,6 +27,7 @@ concurrency:
 
 jobs:
   build:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -28,6 +39,31 @@ jobs:
       - run: npm --prefix web ci
       - run: npm --prefix web test
       - run: npm --prefix web run build
+      - name: Download release firmware
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          mkdir -p release-images
+          if [[ -z "$RELEASE_TAG" ]]; then
+            if ! RELEASE_TAG=$(gh release view --json tagName -q .tagName); then
+              # Confirm there is no published release before replacing a live catalog.
+              count=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName -q length)
+              if [[ "$count" != 0 ]]; then
+                echo "::error::Could not resolve the latest release"
+                exit 1
+              fi
+              echo "::warning::No published release yet. Deploying Studio without firmware."
+              echo "RELEASE_TAG=unreleased" >> "$GITHUB_ENV"
+              exit 0
+            fi
+          fi
+          gh release download --dir release-images --pattern '*.pmfw' --pattern '*-merged.bin' -- "$RELEASE_TAG"
+          echo "RELEASE_TAG=$RELEASE_TAG" >> "$GITHUB_ENV"
+      - name: Assemble same-origin firmware catalog
+        run: |
+          node tools/assemble-pages.mjs --boards web/boards.json --images release-images \
+            --version "$RELEASE_TAG" --out web/public
       - uses: actions/upload-pages-artifact@v3
         with:
           path: web/public

@@ -1,7 +1,18 @@
 import md5 from 'js-md5';
 
 export const variants = {
-  normal: '普通版 · INA226', pro: 'Pro 版 · INA228', dev: '开发板 · 仅供测试'
+  normal: '功率计 · 普通版（INA226）',
+  pro: '功率计 · Pro 版（INA228）',
+  'remote-portable': '无线遥控器 · 便携按键版',
+  'remote-estop': '无线遥控器 · 常在线急停版',
+  dev: '开发板 · 仅供测试'
+};
+export const variantProjects = {
+  normal: 'power_sample',
+  pro: 'power_sample',
+  'remote-portable': 'power_meter_remote',
+  'remote-estop': 'power_meter_remote',
+  dev: 'power_sample'
 };
 export const offsets = [0, 0x8000, 0x10000];
 export const maxSize = 6 * 1024 * 1024;
@@ -63,9 +74,64 @@ export async function parsePackage(raw) {
   check(boot.length <= 0x8000 && (1 << (boot[3] >>> 4)) === pack.flashMB, '引导程序容量配置错误');
   check(new DataView(app.buffer).getUint32(32, true) === 0xabcd5432, '应用描述符错误');
   const field = p => new TextDecoder().decode(app.slice(p, p+32)).split('\0')[0];
-  check(field(80) === 'power_sample', '应用项目名不匹配');
+  const project = field(80);
+  check(project === variantProjects[pack.variant], '应用项目名与板型不匹配');
   checkTable(table, pack.flashMB, app.length);
-  return { files, variant: pack.variant, flashMB: pack.flashMB, version: field(48) };
+  return { files, variant: pack.variant, project, flashMB: pack.flashMB, version: field(48) };
+}
+
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+const validSize = value => Number.isSafeInteger(value) && value > 0;
+const validDigest = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+// Restrict paths to plain relative components, including on Windows and after URL decoding.
+const validFilename = value => nonempty(value) && /^[\w-][\w.-]*$/.test(value) && !value.includes('..');
+const validUrl = value => nonempty(value) && value.startsWith('./firmware/') &&
+  value.slice('./firmware/'.length).split('/').every(validFilename);
+
+export function parseBoardDefinition(board) {
+  check(nonempty(board?.id), '固件目录板型 ID 无效');
+  const { id, variant, project, chip, name, badge, description, bootNote, asset, mergedBin } = board;
+  check(nonempty(variant) && Object.hasOwn(variants, variant) && project === variantProjects[variant],
+    '固件目录项目名与板型不匹配');
+  check(chip === 'ESP32-C3' && [name, badge, description, bootNote].every(nonempty), '固件目录板型信息错误');
+  check(validFilename(asset) && asset.endsWith('.pmfw'), '固件文件名无效');
+  const result = { id, variant, project, chip, name, badge, description, bootNote, asset };
+  if (mergedBin !== undefined) {
+    check(validFilename(mergedBin) && mergedBin.endsWith('-merged.bin'), '合并镜像文件名无效');
+    result.mergedBin = mergedBin;
+  }
+  return result;
+}
+
+export function parseCatalog(raw) {
+  const catalog = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  check(catalog?.format === 'pmfw-catalog-1' && typeof catalog.version === 'string' &&
+    typeof catalog.generatedAt === 'string' && Array.isArray(catalog.boards), '固件目录格式错误');
+  const ids = new Set();
+  const boards = catalog.boards.map(board => {
+    const result = parseBoardDefinition(board);
+    check(!ids.has(board.id), '固件目录板型 ID 重复');
+    ids.add(board.id);
+    check(typeof board.available === 'boolean', '固件发布状态无效');
+    result.available = board.available;
+    if (board.available) {
+      const { url, sha256, size, firmwareVersion } = board;
+      check(validUrl(url), '固件下载路径无效');
+      check(validDigest(sha256), '固件 SHA-256 无效');
+      check(validSize(size) && size <= maxSize && typeof firmwareVersion === 'string', '固件大小或版本无效');
+      Object.assign(result, { url, sha256, size, firmwareVersion });
+    } else if (nonempty(board.unavailableReason)) {
+      result.unavailableReason = board.unavailableReason;
+    }
+    const { mergedUrl, mergedSha256, mergedSize } = board;
+    if (mergedUrl !== undefined || mergedSha256 !== undefined || mergedSize !== undefined) {
+      check(validUrl(mergedUrl) && typeof mergedSha256 === 'string' &&
+        validDigest(mergedSha256.toLowerCase()) && validSize(mergedSize), '合并镜像下载信息无效');
+      Object.assign(result, { mergedUrl, mergedSha256: mergedSha256.toLowerCase(), mergedSize });
+    }
+    return result;
+  });
+  return { format: catalog.format, version: catalog.version, generatedAt: catalog.generatedAt, boards };
 }
 
 export async function inspect(loader, pack) {

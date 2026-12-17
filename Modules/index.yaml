@@ -1,0 +1,8 @@
+modules:
+  - id: xiaoshuaijie/INA226
+    type: module
+    repo: https://github.com/xiaoshuaijie/INA226.git
+  - id: xiaoshuaijie/ST7789
+    type: module
+    repo: https://github.com/xiaoshuaijie/ST7789.git
+bsps: []

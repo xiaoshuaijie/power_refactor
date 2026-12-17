@@ -1,6 +1,8 @@
 # Power Sample Studio
 
-面向 ESP32-C3 功率计的静态工作台，支持普通版 INA226 和 Pro 版 INA228。没有硬件时，在顶栏选择「离线演示」并连接，或在「连接与外观」选择电机、脉冲、恒流、过流四种场景之一。
+Power Sample Studio 是 ESP32-C3 功率计的静态工作台，支持普通版 INA226 和 Pro 版 INA228。通过 USB 或 Wi-Fi 监控功率计，也可以通过 USB 给两款功率计和两款 ESP-NOW 遥控器刷机。
+
+只需查看读数或操作设备时，开启设备 Wi-Fi，接入同一网络，直接访问 `http://<设备IP>/`。板载页由 ESP32-C3 提供，gzip 后 ≤ 8 KB，手机和桌面均可离线使用。它提供实时读数、紧急关断、功率与电流波形、保护设置、配网、遥控配对和屏幕诊断。完整四通道示波器、校准向导和四目标在线刷机请使用 Studio。
 
 ## 本地运行
 
@@ -13,16 +15,9 @@ npm.cmd --prefix web run build
 python -m http.server 8175 --bind 127.0.0.1 --directory web/public
 ```
 
-打开 [本机工作台](http://127.0.0.1:8175/)。构建生成 `web/public/app.js` 和 `web/public/app.js.LEGAL.txt`。开发时可在另一个终端运行 `npm.cmd --prefix web run dev` 监听源码，修改后刷新浏览器。旧版刷机工具可独立执行 `npm.cmd --prefix web-flash test` 回归。
+打开 [本机工作台](http://127.0.0.1:8175/)。构建生成 `web/public/app.js` 和 `web/public/app.js.LEGAL.txt`。开发时可在另一个终端运行 `npm.cmd --prefix web run dev` 监听源码，修改后刷新浏览器。要在本地预览在线固件列表，还需按下文的组装步骤生成目录。
 
-## 部署到 GitHub Pages
-
-1. 将 `web/`、[部署工作流](../.github/workflows/deploy-pages.yml) 和固件源文件提交到仓库。保留 `web/package-lock.json`。协议单测会读取 [main/application/app_types.hpp](../main/application/app_types.hpp) 对照枚举，首次发布前请确保该文件已纳入版本控制。
-2. 在仓库的 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。可参考 [GitHub 发布源设置](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)。
-3. 推送涉及 `web/**` 或工作流本身的变更到 `main`，也可从 **Actions → Deploy Power Sample Studio → Run workflow** 手动触发。
-4. 工作流安装锁定依赖、运行单测并构建，只上传 `web/public`。在 `deploy` 作业的 `github-pages` 环境打开发布地址，通常为 `https://<owner>.github.io/<repo>/`。资源均使用相对路径。
-
-## 连接与操作
+## 连接与协议
 
 | 方式 | 如何使用 |
 | --- | --- |
@@ -30,10 +25,63 @@ python -m http.server 8175 --bind 127.0.0.1 --directory web/public
 | Wi-Fi HTTP | 让电脑接入设备所在网络，在本机 HTTP 页面选择「Wi-Fi HTTP」，输入设备地址，例如 `192.168.4.1`。使用 REST v1 轮询，实际速率受网络和设备响应时间影响。HTTPS 页面向局域网 HTTP 设备发起请求涉及 [Mixed Content](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Mixed_content)，工作台会在请求前拦截并提示。请改用本地 HTTP 预览或 USB。 |
 | 离线演示 | 只使用浏览器模拟数据。默认输出开通。过流演示会锁存故障，清除后保持关断。切换场景保留输出状态，需要时重新确认开通。演示终端只模拟回显。 |
 
-- **输出与保护** 支持读取、撤销、导入和导出配置。导入只填表，写入 NVS 需另行确认。断开监控不会自动关断设备，操作后请核对设备状态。
-- **校准与诊断** 的零点向导采集接下来 2 秒的实时样本，默认只校电流。请确保所选通道实际为零，关断负载时母线仍可能有电压。先写入零点，再输入标准表读数反算增益，核对误差并确认写入。配对、bench 和原始命令终端仅支持 USB 与演示。终端每行最多 256 字节，保留最近 500 行。
-- **固件与开机动画** 支持本地校验 `.pmfw`。先核对实际板型，断开负载并备份数据。USB 监控占用端口时须先确认释放。动画编辑器可离线导出 240 × 135 RGB565 的 `boot_logo.hpp`，需集成后重编译固件。
-- **连接与外观** 中的采样周期、缓冲容量、自动重连、主题和壁纸按浏览器站点保存。会话日志支持按级别和关键字筛选，导出包含 `time`（ISO 8601）、`level`、`message` 的 JSON 数组。
+USB JSON-line v1 的命令每行最多 **384 B**，按 UTF-8 字节计，含 JSON 封装。Wi-Fi HTTP REST v1 使用下表中的路径。两种连接都支持以下设备操作。
+
+| 功能 | USB `cmd` | HTTP REST v1 |
+| --- | --- | --- |
+| 遥测、故障和链路状态 | `status`、`stream` | `GET /api/v1/status` |
+| 输出、清除故障、能量清零 | `output`、`clear_fault`、`reset_energy` | `PUT /api/v1/output`、`POST /api/v1/fault/clear`、`POST /api/v1/energy/reset` |
+| 保护阈值、静音、遥控策略 | `settings` | `GET /api/v1/settings`、`PUT /api/v1/settings` |
+| 校准读取与写入 | `calibrate` | `GET /api/v1/settings` 中的 `calibration`、`POST /api/v1/calibrate` |
+| AP / STA 凭据和在线切换 AP、STA、OFF | `wifi` | `POST /api/v1/wifi` |
+| ESP-NOW 配对、关闭窗口、解除配对 | `pair` | `POST /api/v1/remote/pair` |
+| ST7789 结构化诊断 | `diagnostics` | `GET /api/v1/diagnostics` |
+| 旋转、翻页、彩条、重初始化、蜂鸣测试 | `display` | `POST /api/v1/display` |
+
+Wi-Fi HTTP 还提供 **120 桶硬件极值包络**。在「波形监控」收到 `GET /api/v1/waveform` 数据后，可切换「硬件极值包络」查看轮询间隔内的波峰。每桶依次包含毫秒时间戳和电压、电流、功率各自的最小值与最大值。各通道极值可能出现在不同时刻，包络模式隐藏第四通道，停用区间平均和积分。需要计算电能、电量时请切回实时遥测。
+
+## 七个视图
+
+| 快捷键 | 视图 | 主要操作 |
+| --- | --- | --- |
+| `1` | 运行总览 | 查看板型、传感器、输出状态、电压、电流、功率、累计量和故障。 |
+| `2` | 波形监控 | 查看电压、电流、功率和结温或电能，设置触发、游标，导出并回放波形。 |
+| `3` | 输出与保护 | 确认开通、关断、清除故障、能量清零。读取、撤销、导入或导出保护和遥控策略。导入只填表，写入 NVS 前需确认。 |
+| `4` | 无线与遥控 | 查看 SSID、IP、MAC、信道、RSSI、客户端和遥控租约。修改凭据、切换网络，管理 ESP-NOW 配对。 |
+| `5` | 校准与诊断 | 做零点和增益校准，查看 ST7789 方向、页码、FPS、帧耗时、错误和任务栈余量，控制屏幕和蜂鸣器。原始命令终端（含 `bench`）限 USB 或演示，保留最近 500 行。 |
+| `6` | 固件与开机动画 | 从同源目录选择四个目标之一或载入本地 `.pmfw`。动画编辑器可导出 240 × 135 RGB565 的 `boot_logo.hpp`，集成后需重编译。 |
+| `7` | 连接与外观 | 按站点保存采样周期、缓冲容量、自动重连、主题和壁纸。选择电机、脉冲、恒流或过流演示，按级别和关键字筛选日志并导出 JSON。 |
+
+**输出与断线**　断开监控不会自动关断输出。开通前确认负载可上电，操作后核对设备状态。需要紧急关断时使用顶栏红色按钮或 `Esc`。
+
+**配网与遥控**　SSID 最多 32 字节，密码 8–64 字节。设备不回显密码，界面留空时保留原密码。Studio 可单独勾选清除密码。切换模式或修改当前网络凭据可能中断 HTTP，请通过新地址或 USB 重连。开启配对窗口后有 30 秒完成配对。关闭窗口会保留遥控器，确认解除配对才会发送 `{"enabled":false,"clear_peer":true}`。
+
+**校准与屏幕**　零点向导采集接下来 2 秒的样本，默认只校电流。确保所选通道实际为零，关断负载后母线仍可能带电。先写入零点，再输入标准表读数反算增益，核对误差并确认写入。屏幕命令的 `action` 支持 `rotate`（90° ↔ 270°）、`prev`、`next`、`diag_toggle`、`diag_on`、`diag_off`、`reinit` 和 `beep`。
+
+## 固件打包、发布与 GitHub Pages
+
+在线刷机通过 HTTP 获取固件，实际写入使用 **USB Web Serial**。先核对板型和写入计划、备份数据并断开负载。USB 监控占用端口时先确认释放，再授权刷机端口。
+
+### 本地工具
+
+采用 XRDAP-ESP 风格的板型清单与独立命令行工具。在仓库根目录执行，下列尖括号表示需替换的参数，方括号表示可选项。
+
+```text
+node tools/pack-firmware.mjs --build <dir> --variant <normal|pro|remote-portable|remote-estop|dev> --out <file.pmfw> [--force]
+node tools/assemble-pages.mjs --boards web/boards.json --images <dir> --version <tag> --out web/public
+python tools/gen_web_assets.py [--check]
+```
+
+- [打包工具](../tools/pack-firmware.mjs) 从 ESP-IDF 构建目录读取 `flasher_args.json` 和三个镜像，校验并生成 `.pmfw`。仅需覆盖已有文件时加 `--force`。`dev` 供开发打包，正式目标为普通版、Pro 版、便携遥控和常在线急停遥控。
+- [组装工具](../tools/assemble-pages.mjs) 按 [boards.json](boards.json) 中的文件名匹配镜像目录里的 `.pmfw` 和可选的 `*-merged.bin`，校验板型与项目，将文件和带 SHA-256 的 `catalog.json` 写入 `web/public/firmware/`。缺包的目标显示为不可用。省略 `--images` 可仅发布板型列表。请将输入镜像另存，组装会替换输出目录中的旧固件。
+- [板载页生成器](../tools/gen_web_assets.py) 仅需 Python 3 标准库。修改脚本中的 HTML 后重新生成 [web_assets.hpp](../main/application/comms/web_assets.hpp)，再重编译功率计固件。`--check` 逐字节检查，`--out <path>` 指定头文件，`--dump-html <path>` 另存未压缩页面。gzip 超过 8,192 B 时生成失败。
+
+### 自动发布
+
+1. 在仓库 **Settings → Pages → Build and deployment → Source** 选择 **GitHub Actions**。
+2. 推送 `v*` 标签触发 [build.yml](../.github/workflows/build.yml)。格式检查、Linux 主机测试、Web 测试与构建、ESP-IDF 四目标矩阵构建通过后，GitHub Release 发布四组 `.pmfw`、`*-merged.bin` 和 `SHA256SUMS`。
+3. **Build & Release** 成功后，`workflow_run` 自动触发 [deploy-pages.yml](../.github/workflows/deploy-pages.yml)。工作流测试并构建 Studio，默认下载最新正式 Release，组装目录并将 `web/public` 发布到 GitHub Pages。页面和在线刷机文件同源。尚无正式版本时仍可部署并使用本地包。
+4. 向 `main` 推送涉及 `web/**`、`tools/**` 或部署工作流的变更也会触发部署。手动运行 **Deploy Power Sample Studio** 时可用 `release_tag` 指定版本。
 
 ## 波形文件
 
@@ -67,7 +115,7 @@ ts_ms,voltage_v,current_a,power_w,die_temp_c,energy_mwh,charge_mah
 | 操作 | 效果 |
 | --- | --- |
 | `Esc` | 有确认框时先取消。无确认框时向已连接设备发送紧急关断。顶栏红色按钮可直接关断。 |
-| `1` 至 `6` | 依次切换总览、波形、输出、校准、固件、设置。 |
+| `1–7` | 按上表顺序切换七个视图。 |
 | `Space` | 冻结或继续示波器。历史回放中禁用。数字键与空格在输入控件获得焦点时不触发。 |
 | 滚轮 / 拖动 | 以鼠标位置缩放 / 平移历史窗口，并冻结画面。「实时跟随」恢复。 |
 | A/B 测量 | 勾选后在波形上点击放置两条游标，拖动调整。区间电能、电量分别对电压乘电流和电流做梯形积分。 |

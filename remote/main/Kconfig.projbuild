@@ -1,0 +1,72 @@
+menu "Power Meter Remote Configuration"
+
+    choice PM_REMOTE_MODE
+        prompt "Remote controller operating mode"
+        default PM_REMOTE_MODE_PORTABLE
+        help
+            Select the ESP-NOW v1 remote controller firmware profile.
+            Portable Button Remote wakes from deep sleep on button press, sends
+            an encrypted command, shows host STATUS_ACK feedback, and returns to
+            deep sleep. Always-On E-Stop Remote stays active, sends periodic lease
+            heartbeats, transmits immediate E-stop on press (release stays OFF),
+            and indicates link loss.
+
+        config PM_REMOTE_MODE_PORTABLE
+            bool "Portable Button Remote (wake-on-press + status receipt)"
+
+        config PM_REMOTE_MODE_ESTOP
+            bool "Always-On E-Stop Remote (lease heartbeat + immediate E-stop)"
+    endchoice
+
+    config PM_REMOTE_PIN_BTN_OFF
+        int "OFF / E-Stop button GPIO (RTC GPIO 0..5 for wake)"
+        range 0 21
+        default 2
+
+    config PM_REMOTE_PIN_BTN_ON
+        int "ON / Query button GPIO (RTC GPIO 0..5 for wake)"
+        range 0 21
+        default 3
+
+    config PM_REMOTE_PIN_BTN_PAIR
+        int "Pairing button GPIO (RTC GPIO 0..5 for wake)"
+        range 0 21
+        default 4
+
+    config PM_REMOTE_PIN_LED
+        int "Status LED GPIO"
+        range 0 21
+        default 8
+
+    config PM_REMOTE_LED_ACTIVE_LOW
+        bool "Status LED is active-low"
+        default y
+
+    config PM_REMOTE_ESTOP_ACTIVE_HIGH
+        bool "E-Stop switch is active-high (for normally-closed mushroom E-stop)"
+        default n
+        depends on PM_REMOTE_MODE_ESTOP
+
+    config PM_REMOTE_WIFI_CHANNEL
+        int "Default ESP-NOW Wi-Fi channel"
+        range 1 13
+        default 1
+
+    config PM_REMOTE_HEARTBEAT_MS
+        int "Always-On E-Stop heartbeat interval (ms)"
+        range 100 1000
+        default 250
+        depends on PM_REMOTE_MODE_ESTOP
+
+    config PM_REMOTE_LEASE_MS
+        int "Always-On E-Stop requested lease timeout (ms)"
+        range 500 10000
+        default 1500
+        depends on PM_REMOTE_MODE_ESTOP
+
+    config PM_REMOTE_PAIR_TIMEOUT_MS
+        int "Pairing window timeout (ms)"
+        range 3000 60000
+        default 15000
+
+endmenu

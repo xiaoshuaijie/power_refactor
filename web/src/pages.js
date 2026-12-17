@@ -8,7 +8,7 @@ import {
   setBgBlur, setBgAutoRotate, setBgEnabled, resetBg, subscribeBg,
 } from './bg.js';
 
-import { FAULT_CODE_LABELS, settingsPatch } from './protocol.js'
+import { FAULT_CODE_LABELS, settingsPatch, wifiConfigPatch } from './protocol.js'
 import { validateCalibration, computeZeroOffsets, computeGainFromReference } from './calibration.js'
 import { DEMO_SCENARIOS } from './demo-sim.js'
 import { EdgeTrigger, ScopeRingBuffer, downsampleMinMax, exportScopeCsv, exportScopeJson,
@@ -19,6 +19,31 @@ import { mountSplashPanel } from './splash-panel.js'
 const $ = selector => document.querySelector(selector)
 const all = selector => document.querySelectorAll(selector)
 const format = (n, digits = 3) => Number.isFinite(n) ? n.toFixed(digits) : '—'
+export function formatDurationHms(ms) {
+  const seconds = Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : 0
+  return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(n => String(n).padStart(2,'0')).join(':')
+}
+
+export function boardShuntInfo(board, shuntGain = 1) {
+  const type = String(board).toLowerCase()
+  const [label, sensorName, nominalMohm] = type === 'normal' ? ['Normal','INA226',2]
+    : type === 'pro' ? ['Pro','INA228',0.5] : [board || 'unknown',null,null]
+  const equivalentMohm = nominalMohm && Number.isFinite(shuntGain) && shuntGain > 0
+    ? nominalMohm / shuntGain : null
+  return {label, sensorName, nominalMohm, equivalentMohm}
+}
+
+export function buildWifiCredentialPatch({apSsid, apPass = '', clearApPass, staSsid, staPass = '', clearStaPass, baseline = {}}) {
+  const patch = {}
+  for (const [key, ssid, pass, clear] of [['ap',apSsid,apPass,clearApPass],['sta',staSsid,staPass,clearStaPass]]) {
+    const name = key+'_ssid'
+    if (ssid !== undefined && ssid !== (baseline[name] ?? '')) patch[name] = ssid
+    if (clear || pass !== '') patch[key+'_pass'] = clear ? '' : pass
+  }
+  return Object.keys(patch).length ? wifiConfigPatch(patch) : {}
+}
+
 function put(el, value) {
   const text = String(value ?? '—')
   if (el.textContent === text) return
@@ -40,8 +65,19 @@ export function download(name, data) {
   setTimeout(() => URL.revokeObjectURL(url), 10000)
 }
 export async function copyText(text) {
-  if (!navigator.clipboard) throw new Error('复制需要 HTTPS 或 localhost')
-  await navigator.clipboard.writeText(text)
+  if (navigator.clipboard) return navigator.clipboard.writeText(text)
+  // LAN HTTP pages may lack the async Clipboard API.
+  const previous = document.activeElement, field = document.createElement('textarea')
+  field.value = text
+  field.style.position = 'fixed'
+  document.body.append(field)
+  try {
+    field.select()
+    if (!document.execCommand('copy')) throw new Error('无法复制，请在 HTTPS 或 localhost 打开')
+  } finally {
+    field.remove()
+    previous?.focus({preventScroll:true})
+  }
 }
 function button(id, name, cls = '', attrs = '') {
   return `<button class="f-btn ${cls}" data-do="${id}" ${attrs}>${name}</button>`
@@ -50,6 +86,8 @@ const device = (id, name, cls) => button(id, name, cls, 'data-device')
 const heading = (glyph, title, extra = '') => `<h2 class="card-heading"><span>${icon(glyph)} ${title}</span>${extra}</h2>`
 const readout = key => `<strong data-read="${key}">—</strong>`
 const row = (text, key) => `<div class="f-row"><span>${text}</span>${readout(key)}</div>`
+const cells = spec => Object.entries(spec).map(([key,label]) =>
+  `<div><span>${label}</span>${readout(key)}</div>`).join('')
 const state = '<span class="state-badge" data-read="state">未连接</span>'
 function controls() {
   return `<div class="card-actions">
@@ -70,6 +108,10 @@ function overview() {
       <div class="metric-number">${readout(key)}<small>${unit}</small></div>
       <div class="metric-foot">${readout(sub)}<canvas class="metric-spark" aria-hidden="true"></canvas></div>
     </article>`).join('')}</div>
+    <section class="hw-strip glass" aria-label="硬件与运行摘要">
+      ${cells({hardware:'板型与传感器',sensorStatus:'传感器状态',shuntMv:'原始分流电压',
+        onDuration:'输出开通时长',sampleRates:'有效采样 / 轮询率',rotation:'屏幕方向'})}
+    </section>
     <div class="overview-grid">
       <section class="f-card">
         ${heading('trend','负载趋势 · 30 s',`<span class="chart-legend"><span data-channel="power"><i></i>功率 W</span>
@@ -82,7 +124,7 @@ function overview() {
         ${controls()}
       </section>
       <section class="f-card">${heading('layers','快捷操作')}
-        <div class="parameter-grid">${['scope','control','calibrate','flash'].map(id =>
+        <div class="parameter-grid">${['scope','control','wireless','calibrate','flash'].map(id =>
           `<button class="f-btn shortcut" data-go="${id}">${icon(id)} ${$('[data-page='+id+']').getAttribute('aria-label')} ${icon('chevron')}</button>`).join('')}</div>
       </section>
       <section class="f-card">${heading('message','最近操作','<button class="f-btn" data-go="settings">全部日志</button>')}
@@ -208,6 +250,13 @@ function control() {
         ${button('import-config','导入 JSON')+button('export-config','导出 JSON')+button('undo','撤销变更')+
           device('read-config','读取设备')+device('write','写入 NVS','primary')}
       </div>
+    </section>
+    <section class="f-card">${heading('chip','高级保护时序与状态机摘要','<span class="pill">只读</span>')}
+      <div class="detail-grid">${cells({
+        enableEpoch:'当前开通代次',ocp_debounce_ms:'OCP 去抖',ovp_debounce_ms:'OVP 去抖',uvp_debounce_ms:'UVP 去抖',
+        sensor_stale_timeout_ms:'采样过期超时',enable_min_interval_ms:'开通限频间隔',otp_ext_c:'外部 OTP 阈值',
+        leaseRequired:'急停租约强制要求',activeRuntime:'累计运行时间',validSamples:'有效样本计数',
+      })}</div>
     </section>`
 }
 
@@ -217,6 +266,8 @@ const measures = {
 }
 function scopeView() {
   return `<div class="scope-toolbar glass">
+    <span class="pill" id="scope-source"></span>
+    ${button('toggle-envelope','硬件极值包络','','aria-pressed="false" hidden disabled')}
     <div class="seg"><button data-layout="split" aria-pressed="true">四通道分屏</button>
       <button data-layout="overlay">同屏叠加</button></div>
     <select id="fourth" aria-label="第四通道"><option value="dieTempC">芯片结温 °C</option><option value="energyMwh">累计电能 mWh</option></select>
@@ -252,10 +303,18 @@ const action = key => $('[data-do="'+key+'"]')
 function setupScope(app, ScopeController, actions) {
   const hud = $('.scope-hud'), canvas = $('.scope-canvas canvas'), lamp = $('#trigger-lamp')
   const replay = $('#replay'), pause = action('pause'), bases = all('[data-base]')
-  let history = false, base = '10s'
+  const toggle = action('toggle-envelope'), source = $('#scope-source')
+  let history = false, replayEnvelope = false, base = '10s', envelope = null, frozen = false, bucketSpanMs
+  const http = () => app.online && app.latest?.transportSource === 'http'
+  const extrema = () => history ? replayEnvelope : !!envelope
+  const paused = () => envelope && !history ? frozen : scope.paused
   function measure(result, cursors) {
     put($('#ab'),cursors.map((t,i)=> (i?'B ':'A ')+format(t,1)+' ms').join(' · ')+' · 点击放置，拖动调整')
-    for (const key in measures) put($('#m-'+key),format(result?.[key],5))
+    for (const key in measures) {
+      // Independent extrema cannot be integrated or averaged as simultaneous samples.
+      const unavailable = extrema() && /^(avg|delta)/.test(key)
+      put($('#m-'+key),unavailable ? '—' : format(result?.[key],5))
+    }
   }
   const scope = new ScopeController(canvas, {
     buffer: app.buffer,
@@ -263,21 +322,33 @@ function setupScope(app, ScopeController, actions) {
     onHover: p => {
       hud.hidden = !p
       if (p) put(hud, `${format(p.tsMs/1000)} s  ${format(p.voltageV)} V  ${format(p.currentA)} A  ${format(p.powerW)} W  `+
-        (scope.fourth === 'dieTempC' ? format(p.dieTempC,2)+' °C' : format(p.energyMwh)+' mWh'))
+        (extrema() ? '' : scope.fourth === 'dieTempC' ? format(p.dieTempC,2)+' °C' : format(p.energyMwh)+' mWh'))
     },
     onTrigger: update, onPause: () => update(),
   })
   scope.cursorEnabled = false
   function update() {
-    const {trigger,paused} = scope
-    put(lamp,trigger.triggerTsMs != null ? '● 已触发' : trigger.mode==='off' ? '○ 关闭' : '◉ 等待边沿')
+    const {trigger} = scope
+    const active = !!envelope && !history
+    toggle.disabled = toggle.hidden = history || !http() || !app.waveformEnvelope.length
+    toggle.setAttribute('aria-pressed',active)
+    put(source,history ? '离线回放' : !app.online ? '未连接' : active
+      ? `Wi-Fi 硬件极值包络 · ${envelope.length/2} 桶 (${bucketSpanMs ?? '—'} ms/桶)`
+      : http() ? 'Wi-Fi 轮询' : app.latest.transportSource === 'demo' ? '演示实时流' : `USB 实时流 · ${app.prefs.intervalMs} ms`)
+    put(lamp,extrema() ? '包络仅含电压、电流、功率极值' : trigger.triggerTsMs != null ? '● 已触发' : trigger.mode==='off' ? '○ 关闭' : '◉ 等待边沿')
     lamp.classList.toggle('lit', trigger.triggerTsMs != null)
-    put(pause,paused?'继续':'暂停')
-    put($('#view-status'),(history?'历史回放':paused?'已暂停':'实时跟随')+
+    put(pause,paused()?'继续':'暂停')
+    put($('#view-status'),(history?'历史回放':paused()?'已暂停':'实时跟随')+
       (scope.layout==='overlay'?' · 各通道归一化':'')+' · 滚轮缩放 / 拖动平移')
     $('.scope-canvas .chart-empty').hidden = !!scope.data.length
-    for (const id of ['pause','follow','empty','rearm']) action(id).disabled = history
-    for (const el of all('.trigger-bar select,.trigger-bar input')) el.disabled = history
+    pause.disabled = action('follow').disabled = history
+    action('empty').disabled = action('rearm').disabled = history || active
+    // The ring stores missing temperature as null but missing energy as zero.
+    const fourth = $('#fourth')
+    fourth.hidden = $('#scope-legend span:last-child').hidden = extrema()
+    const channel = extrema() ? 'dieTempC' : fourth.value
+    if (scope.fourth !== channel) scope.setLayout(scope.layout,channel)
+    for (const el of all('.trigger-bar select,.trigger-bar input')) el.disabled = history || active
     for (const el of bases) el.setAttribute('aria-pressed',el.dataset.base === base)
     scope.invalidate()
   }
@@ -297,7 +368,7 @@ function setupScope(app, ScopeController, actions) {
   function layout(next) {
     scope.setLayout(next,$('#fourth').value)
     for (const el of all('[data-layout]')) el.setAttribute('aria-pressed',el.dataset.layout===next)
-    put($('#scope-legend span:last-child b'),scope.fourth==='dieTempC'?'结温 °C':'电能 mWh')
+    put($('#scope-legend span:last-child b'),$('#fourth').value==='dieTempC'?'结温 °C':'电能 mWh')
     update()
   }
   $('#fourth').onchange = () => layout(scope.layout)
@@ -306,7 +377,14 @@ function setupScope(app, ScopeController, actions) {
     scope.setTimebase(base = el.dataset.base)
     update()
   }
-  canvas.addEventListener('wheel', () => { base = null; update() }, {passive:true})
+  function freezeEnvelope() {
+    if (envelope && !history && !frozen) {
+      frozen = true
+      update()
+    }
+  }
+  canvas.addEventListener('wheel', () => { base = null; freezeEnvelope(); update() }, {passive:true})
+  canvas.addEventListener('pointermove', () => { if (scope.drag?.moved) freezeEnvelope() })
   function arm() {
     const level = $('#level').valueAsNumber
     const invalid = !Number.isFinite(level)
@@ -316,11 +394,24 @@ function setupScope(app, ScopeController, actions) {
     if (invalid) put(lamp,'请输入有效阈值')
   }
   $('.trigger-bar').oninput = arm
+  function waveform(points, meta) {
+    if (envelope && (!http() || !points.length)) {
+      envelope = null
+      if (!history) follow()
+    } else if (envelope && !history && !frozen) {
+      // WP2 publishes a complete history with a revised last bucket each poll.
+      envelope.loadPoints(points)
+      bucketSpanMs = meta?.bucketSpanMs
+      scope.snapshot = envelope
+    }
+    update()
+  }
   function follow() {
     if (history) return
     clearCursors()
+    frozen = false
     scope.resume()
-    update()
+    if (envelope) waveform(app.waveformEnvelope,app.waveformMeta)
   }
   function resetLive() {
     app.buffer.clear()
@@ -328,18 +419,24 @@ function setupScope(app, ScopeController, actions) {
   }
   function togglePause() {
     if (history) return
-    if (scope.paused) follow()
+    if (paused()) follow()
+    else if (envelope) freezeEnvelope()
     else scope.pause()
-    if (app.page !== 'scope') app.notify(scope.paused?'示波器已暂停':'示波器继续采集')
+    if (app.page !== 'scope') app.notify(paused()?'示波器已暂停':'示波器继续采集')
   }
   async function load(file) {
     if (!file) return
     if (file.size > 24*1024*1024 || !/\.(csv|json)$/i.test(file.name)) throw new Error('请选择 24 MB 以内的 CSV / JSON')
     const text = await file.text()
-    const points = /\.csv$/i.test(file.name) ? parseScopeCsv(text) : parseScopeJson(text).points
+    const csv = /\.csv$/i.test(file.name)
+    const {points,meta} = csv ? {points:parseScopeCsv(text)} : parseScopeJson(text)
     if (!points.length || points.length > 60000) throw new Error('回放须包含 1–60,000 个采样点')
     const snapshot = new ScopeRingBuffer(Math.max(1000,points.length))
     snapshot.loadPoints(points)
+    // CSV has no metadata. Our envelope exports contain only min/max timestamp pairs.
+    replayEnvelope = csv ? points.length % 2 === 0 && points.every((p,i) =>
+      p.tsMs === points[i ^ 1].tsMs && p.dieTempC == null && !p.energyMwh && !p.chargeMah)
+      : meta?.source === 'envelope'
     history = true
     scope.snapshot = snapshot
     scope.trigger.rearm()
@@ -354,16 +451,22 @@ function setupScope(app, ScopeController, actions) {
   canvas.ondragover = e => e.preventDefault()
   canvas.ondrop = e => { e.preventDefault(); load(e.dataTransfer.files[0]).catch(app.fail) }
   Object.assign(actions,{
+    'toggle-envelope': () => {
+      envelope = envelope ? null : new ScopeRingBuffer()
+      follow()
+    },
     pause:togglePause, follow, rearm: () => { follow(); arm() },
     empty: () => { resetLive(); app.refresh() },
     'import-scope': () => input.click(),
     'exit-replay': () => { history=false; replay.hidden=true; scope.setTimebase(base='10s'); follow() },
     csv: () => download('scope.csv',exportScopeCsv(scope.data)),
-    json: () => download('scope.json',exportScopeJson(scope.data,{layout:scope.layout,fourth:scope.fourth})),
+    json: () => download('scope.json',exportScopeJson(scope.data,{
+      layout:scope.layout,fourth:scope.fourth,source:extrema()?'envelope':undefined,
+    })),
     png: () => saveUrl('scope.png',scope.exportPngDataUrl()),
   })
   update()
-  return {scope,refs,resetLive,togglePause,update,layout}
+  return {scope,refs,resetLive,togglePause,update,layout,waveform}
 }
 
 // Keep edits separate from the last readback. Only patch changed fields to
@@ -459,13 +562,168 @@ function setupControl(app, actions, wave) {
   return form
 }
 
-const bench = {status:'状态',prev:'上一页',next:'下一页',lcd:'屏幕测试',beep:'蜂鸣测试'}
+const wifiModes = {off:'关闭 Wi-Fi (OFF)', ap:'开启热点 (AP)', sta:'连接路由 (STA)'}
+const remoteTypes = {portable:'便携按键',estop:'常在线急停'}
+const usableIp = p => p?.ip && p.ip !== '0.0.0.0' ? p.ip : ''
+
+function wireless() {
+  return `<div class="two-columns wireless-grid">
+    <section class="f-card">${heading('wifi','Wi-Fi 网络配置与状态')}
+      ${row('模式','wifiMode')+row('当前 SSID','ssid')}
+      <div class="f-row"><span>IP 地址</span><div class="toolbar">${readout('ip')}
+        ${button('copy-ip',icon('copy')+'复制 IP','','hidden')}</div></div>
+      ${row('本机 MAC','mac')+row('信道','channel')+row('信号 RSSI','rssi')+
+        row('AP 已连客户端数','staClients')+row('HTTP 服务','httpStatus')}
+      <p class="card-note" id="usb-ip" hidden></p>
+      <div class="card-actions">${Object.entries(wifiModes).map(([key,label])=>device('wifi-'+key,label)).join('')}</div>
+      <form id="wifi-credentials" autocomplete="off">
+        <fieldset disabled>
+        <legend>网络凭据</legend>
+        <p class="card-note">名称最多 32 字节，密码为 8–64 字节。留空保留原密码。</p>
+        ${['ap','sta'].map((key,i) => `<div class="parameter-grid">
+          <label class="parameter-field"><span>${i?'STA 路由名称':'AP 热点名称'}</span>
+            <input name="${key}_ssid" spellcheck="false" autocapitalize="none"></label>
+          <label class="parameter-field"><span>${i?'STA 路由密码':'AP 密码'}</span>
+            <input name="${key}_pass" type="password" autocomplete="new-password"></label>
+          <label class="clear-pass"><input name="clear_${key}_pass" type="checkbox">
+            清除 ${key.toUpperCase()} 密码${i?'':'（改为开放）'}</label>
+        </div>`).join('')}
+        <div class="card-actions">${device('wifi-save','保存凭据并应用','primary')}</div>
+        </fieldset>
+      </form>
+    </section>
+    <section class="f-card">${heading('network','ESP-NOW 遥控器配对与链路')}
+      ${row('配对状态','paired')}
+      <div class="f-row"><span>配对窗口</span><strong class="pill" id="pair-window" data-read="pairWindow"></strong></div>
+      ${row('遥控器类型','remoteType')+row('对端 MAC','remoteMac')+row('链路状态','remoteLink')+
+        row('信号强度','remoteRssi')+row('Session ID','remoteSessionId')+row('ESP-NOW 就绪态','espnow')}
+      <div class="lease">
+        <div class="slide-head"><label for="lease-progress">心跳租约</label>${readout('lease')}</div>
+        <progress id="lease-progress" value="0" max="1"></progress>
+      </div>
+      <div class="card-actions">${device('pair','开启配对窗口 (30s)','primary')+device('unpair','关闭配对窗口')+
+        device('forget-remote','解除遥控配对','danger')}</div>
+    </section>
+  </div>`
+}
+
+function setupWireless(app, actions) {
+  const form = $('#wifi-credentials'), inputs = form.elements
+  const hint = $('#usb-ip'), progress = $('#lease-progress'), copy = action('copy-ip')
+  let pairingUntil = 0, baseline
+  for (const key of ['ap','sta']) {
+    const clear = inputs['clear_'+key+'_pass'], password = inputs[key+'_pass']
+    clear.onchange = () => { password.disabled = clear.checked }
+  }
+  function fill(settings) {
+    baseline = {ap_ssid:settings.ap_ssid, sta_ssid:settings.sta_ssid}
+    for (const key of ['ap','sta']) {
+      const password = inputs[key+'_pass'], hasPassword = settings['has_'+key+'_pass']
+      inputs[key+'_ssid'].value = settings[key+'_ssid'] ?? ''
+      inputs['clear_'+key+'_pass'].checked = password.disabled = false
+      password.value = ''
+      password.placeholder = hasPassword == null ? '留空保持不变' : hasPassword ? '已设置密码，留空保持不变' : '未设置（开放网络）'
+    }
+  }
+  function reset() {
+    pairingUntil = 0
+    fill(app.online ? app.settings : {})
+  }
+  async function refreshSettings(link) {
+    const settings = await link.getSettings()
+    if (link !== app.link) return
+    app.settings = settings
+    app.refresh()
+    return settings
+  }
+  async function configure(link, patch, label) {
+    if (app.latest.transportSource === 'http' &&
+        !await app.confirm('修改网络设置可能中断当前 HTTP 连接。请确认能够通过新网络或 USB 重新连接。',label)) return
+    if (app.link !== link) return
+    await link.configureWifi(patch)
+    if (app.link !== link) return
+    if (!patch.mode) fill({...app.settings,...patch})
+    app.notify(label+' · 已应用')
+    const updated = await refreshSettings(link)
+    if (updated && !patch.mode) fill(updated)
+  }
+  for (const mode in wifiModes) {
+    actions['wifi-'+mode] = link => configure(link,{enabled:mode !== 'off',mode},wifiModes[mode])
+  }
+  form.onsubmit = e => { e.preventDefault(); action('wifi-save').click() }
+  actions['wifi-save'] = link => {
+    const patch = buildWifiCredentialPatch({
+      apSsid:inputs.ap_ssid.value, apPass:inputs.ap_pass.value, clearApPass:inputs.clear_ap_pass.checked,
+      staSsid:inputs.sta_ssid.value, staPass:inputs.sta_pass.value, clearStaPass:inputs.clear_sta_pass.checked,
+      baseline,
+    })
+    if (!Object.keys(patch).length) return app.notify('网络凭据没有变更')
+    return configure(link,patch,'保存凭据并应用')
+  }
+  actions['copy-ip'] = async () => {
+    const ip = usableIp(app.latest)
+    if (!ip) return
+    await copyText(ip)
+    app.notify('已复制 IP 地址')
+  }
+  for (const key of ['pair','unpair']) actions[key] = async link => {
+    const open = key === 'pair'
+    await link.setPairing(open)
+    if (link !== app.link) return
+    pairingUntil = open ? performance.now()+30000 : 0
+    app.notify(open ? '已请求开启配对窗口' : '已请求关闭配对窗口')
+    app.refresh()
+  }
+  actions['forget-remote'] = async link => {
+    if (!await app.confirm('将关闭配对窗口并删除已保存的遥控器。再次使用前需要重新配对。','解除遥控配对')) return
+    if (link !== app.link) return
+    await link.forgetRemote()
+    if (link !== app.link) return
+    pairingUntil = 0
+    await refreshSettings(link)
+    if (link === app.link) app.notify('已解除遥控配对')
+  }
+  function render(p) {
+    const ip = usableIp(p)
+    copy.hidden = !ip
+    hint.hidden = !(ip && p.transportSource === 'usb' && p.wifiEnabled)
+    if (!hint.hidden) put(hint,ip+' · 可在本地 HTTP 工作台使用此 IP 连接')
+    const lease = p?.remoteLeaseActive || p?.remoteMode === 'estop'
+    const timeout = app.settings.remote_lease_ms
+    progress.hidden = !p || !(timeout > 0)
+    if (!progress.hidden) {
+      progress.max = timeout
+      progress.value = lease ? p.remoteLeaseRemainingMs : 0
+    }
+    if (!p) return {}
+    const remaining = Math.ceil((pairingUntil-performance.now())/1000)
+    const type = remoteTypes[p.remoteMode]
+    return {
+      wifiMode:p.wifiEnabled ? p.wifiMode.toUpperCase() : 'OFF', ssid:p.ssid || null, ip:ip || null,
+      mac:p.mac || null, channel:p.channel || app.settings.espnow_channel, rssi:p.rssi ? p.rssi+' dBm' : null,
+      staClients:p.staClients, httpStatus:p.httpRunning?'运行中':'已停止',
+      paired:p.remotePaired?'已配对':'未配对',
+      pairWindow:!p.pairingActive ? '关闭' : remaining > 0 ? `开启中 · 剩余 ${remaining}s` : '开启中',
+      remoteType:type ? type+'开关' : '未连接', remoteMac:p.remoteMac || null,
+      remoteLink:p.remoteLinked?'在线':'离线', remoteRssi:p.remoteRssi ? p.remoteRssi+' dBm' : null,
+      remoteSessionId:p.remoteSessionId, espnow:p.espnowReady?'已就绪':'未就绪',
+      lease:lease ? `${p.remoteLeaseRemainingMs} ms / ${timeout ?? '—'} ms`
+        : timeout ? `未激活 · 0 ms / ${timeout} ms` : '未激活',
+    }
+  }
+  return {reset,render}
+}
+
+const displayActions = {rotate:'屏幕旋转 90°↔270°',prev:'上一页',next:'下一页',
+  diag_toggle:'切换彩条诊断',diag_off:'退出诊断',reinit:'LCD 重初始化',beep:'蜂鸣器测试'}
 function calibrate() {
   return `<section class="f-card">
       ${heading('eq','校准参数','<span class="pill" id="cal-dirty"></span>')}
+      <div class="shunt-info detail-grid">${cells({nominal:'标称分流',equivalent:'当前等效分流',shuntMv:'原始分流电压'})}</div>
       ${fields('calibration',calFields)}
       <p class="bad" id="cal-error"></p>
-      <div class="card-actions">${button('undo-cal','撤销变更')+device('read-cal','读取校准')+device('apply-cal','写入校准','primary')}</div>
+      <div class="card-actions">${device('reset-cal','恢复默认校准 (gain=1, offset=0)')+
+        button('undo-cal','撤销变更')+device('read-cal','读取校准')+device('apply-cal','写入校准','primary')}</div>
     </section>
     <div class="wizard-grid">
       <section class="wizard-card"><span class="step-icon">${icon('crosshair')}</span>
@@ -482,21 +740,20 @@ function calibrate() {
         <output id="result-${key}" class="subtle">使用已写入的校准参数计算</output>
         ${device('gain-'+key,'反算并填入增益')}</section>`).join('')}
     </div>
-    <div class="two-columns">
-      <section class="f-card">${heading('wifi','Wi-Fi 与 ESP-NOW')}
-        ${row('Wi-Fi','wifi')+row('遥控器','remote')+row('信道','channel')}
-        <div class="card-actions">${['off','ap','sta'].map(mode=>device('wifi-'+mode,'Wi-Fi '+mode.toUpperCase())).join('')}
-          ${device('pair','打开配对窗口')+device('unpair','关闭配对窗口')}</div>
-      </section>
-      <section class="f-card">${heading('display','本机屏幕诊断')}
-        <p class="card-note">配对、bench 命令与终端仅限 USB 或演示模式。命令回显见下方终端。</p>
-        <div class="card-actions">${Object.entries(bench).map(([key,name])=>device('bench-'+key,name)).join('')}</div>
-      </section>
-    </div>
-    <section class="f-card">${heading('terminal','串口终端',`<div class="toolbar">
+    <section class="f-card">${heading('display','ST7789 本机屏幕与系统诊断',device('refresh-diagnostics','立即刷新'))}
+      <p class="card-note" id="diagnostics-error" role="status" hidden></p>
+      <div class="detail-grid">${cells({
+        uptime:'运行时间',lcdReady:'LCD 就绪',lcdRotation:'屏幕方向',displayPage:'显示模式 / 当前页',
+        fps:'帧率',frameMs:'帧耗时',frames:'总帧数',renderErrors:'渲染错误 / 错误码 / 失败行',
+        resetReason:'复位原因',clicks:'左 / 右键计数',stack:'UI / Input 任务栈余量',lowMask:'按键低电平掩码',
+      })}</div>
+      <div class="card-actions">${Object.entries(displayActions).map(([key,name])=>device('display-'+key,name)).join('')}</div>
+    </section>
+    <section class="f-card">${heading('terminal','串口原始终端',`<div class="toolbar">
       <input type="search" id="terminal-filter" placeholder="筛选收发内容" aria-label="筛选收发内容">
       <label><input id="autoscroll" type="checkbox" checked> 自动滚屏</label>
       ${button('copy-terminal','复制')+button('clear-terminal','清空')}</div>`)}
+      <p class="card-note" id="terminal-note" hidden>原始串口终端仅限 USB 连接或演示模式；上方结构化屏幕诊断、Wi-Fi 配网与遥控配对已全面支持 Wi-Fi HTTP。</p>
       <div class="console-box" id="terminal" tabindex="0"></div>
       <form class="console-input"><input id="command" autocomplete="off" spellcheck="false" placeholder="CLI / JSON-line，例如 bench status" aria-label="串口命令">
         ${device('send','发送','primary')}</form>
@@ -525,6 +782,16 @@ function setupCalibration(app, actions) {
   }
   function render() {
     if (sampling) put(result,'采样中 · '+sampling.points.length+' 点')
+    const d = app.diagnostics, error = $('#diagnostics-error')
+    error.hidden = !app.diagnosticsError
+    if (!error.hidden) put(error,'暂时无法读取诊断，旧版固件可能不支持此功能。'+app.diagnosticsError)
+    if (!d || app.diagnosticsError) return {}
+    return {
+      uptime:formatDurationHms(d.uptimeMs),lcdReady:d.ready?'是':'否',lcdRotation:d.rotation+'°',
+      displayPage:d.mode+' / '+d.page,fps:d.fps+' FPS',frameMs:d.frameMs+' ms',frames:d.frames,
+      renderErrors:`${d.errors} / ${d.lastError} / ${d.failedY}`,resetReason:d.resetReason,
+      clicks:d.leftClicks+' / '+d.rightClicks,stack:d.uiStackFree+' / '+d.inputStackFree+' B',lowMask:d.lowMask,
+    }
   }
   function finishZero() {
     const {points, mode} = sampling
@@ -576,17 +843,21 @@ function setupCalibration(app, actions) {
     if (link !== app.link) return
     app.calibration = next
     reset()
+    app.refresh()
+  }
+  async function write(link, cal, message, title) {
+    if (!await app.confirm(message,title) || link !== app.link) return
+    await link.updateCalibration(cal)
+    if (link !== app.link) return
+    await read(link)
+    if (link === app.link) app.notify('已写入并重新读取校准参数')
   }
   Object.assign(actions,{
     'read-cal':read, 'undo-cal':reset,
-    'apply-cal': async link => {
-      const cal = form.read()
-      if (!await app.confirm('校准会影响测量与保护判断，请确认参考值及偏移量。','写入校准')) return
-      if (link !== app.link) return
-      await link.updateCalibration(cal)
-      await read(link)
-      if (link === app.link) app.notify('已写入并重新读取校准参数')
-    },
+    'apply-cal': link => write(link,form.read(),'校准会影响测量与保护判断，请确认参考值及偏移量。','写入校准'),
+    'reset-cal': link => write(link,{shunt_gain:1,voltage_gain:1,current_offset_a:0,voltage_offset_v:0},
+      '将覆盖设备校准参数，电流与电压增益均设为 1，偏移均设为 0。此操作会影响测量与保护判断。','恢复默认校准'),
+    'refresh-diagnostics': () => app.refreshDiagnostics(true),
     zero: () => {
       checkCalibration(app.calibration)
       if (sampling) return
@@ -598,17 +869,12 @@ function setupCalibration(app, actions) {
     'gain-current': () => gain('current',app.latest.currentA,'shunt_gain','current_offset_a'),
     'gain-voltage': () => gain('voltage',app.latest.voltageV,'voltage_gain','voltage_offset_v'),
   })
-  for (const mode of ['off','ap','sta']) actions['wifi-'+mode] = async link => {
-    if (app.latest.transportSource === 'http' && !await app.confirm('修改 Wi-Fi 模式可能中断当前 HTTP 连接。','切换 Wi-Fi')) return
+  for (const key in displayActions) actions['display-'+key] = async link => {
+    await link.controlDisplay(key)
     if (link !== app.link) return
-    await link.setWifi(mode)
-    app.notify('已请求 Wi-Fi '+mode.toUpperCase())
+    app.notify(displayActions[key]+' · 已执行')
+    await app.refreshDiagnostics(true)
   }
-  for (const key of ['pair','unpair']) actions[key] = async link => {
-    await link.setPairing(key === 'pair')
-    app.notify(key === 'pair' ? '已请求开启配对窗口' : '已请求关闭配对窗口')
-  }
-  for (const key in bench) actions['bench-'+key] = link => link.sendBench(key)
   return {reset,sample,render,cancelZero,get sampling() { return !!sampling }}
 }
 
@@ -656,7 +922,7 @@ function setupTerminal(app, actions) {
     send: async link => {
       const text = input.value.trim()
       if (!text) return
-      if (new TextEncoder().encode(text).length > 256) throw new Error('每条命令限单行 256 字节')
+      if (new TextEncoder().encode(text).length > 384) throw new Error('每条命令限单行 384 字节')
       const json = text.startsWith('{') ? JSON.parse(text) : null
       if (/^on(?:\s|$)/i.test(text) || (String(json?.cmd).toLowerCase() === 'output' && json.enabled === true)) {
         if (!await app.confirm('此命令将直接开通输出，请先核对接线和负载。','发送开通命令')) return
@@ -830,16 +1096,36 @@ function flash() {
   return '<div class="two-columns"><section id="flasher" class="f-card"></section><section id="splash" class="f-card"></section></div>'
 }
 
-function telemetry(p) {
+function wifiSummary(p) {
+  if (!p.wifiEnabled) return '已关闭'
+  const network = [p.wifiMode.toUpperCase(),p.ssid,usableIp(p)].filter(Boolean).join(' · ')
+  if (p.wifiMode === 'ap') return network+' · '+p.staClients+' 设备'
+  return p.rssi ? network+' ('+p.rssi+' dBm)' : network
+}
+
+function telemetry(p, settings, calibration) {
   if (!p) return {state:'未连接'}
+  const shunt = boardShuntInfo(p.board,calibration.shunt_gain)
+  const model = shunt.label+' · '+(shunt.sensorName ?? p.sensor)
+  const remote = [remoteTypes[p.remoteMode],p.remoteLinked?'在线':p.remotePaired?'已配对 · 离线':'未配对']
+  if (p.remoteLeaseActive) remote.push('租约 '+format(p.remoteLeaseRemainingMs/1000,1)+' s')
   const values = {
     state:p.state, output:p.outputEnabled?'已开通':'已关断', source:p.source,
-    wifi:p.wifiEnabled ? [p.wifiMode.toUpperCase(),p.ip].filter(Boolean).join(' · ') : '已关闭',
-    channel:p.channel || null,
-    remote:p.remoteLinked?'已连接':p.remotePaired?'已配对 · 离线':'未配对',
+    wifi:wifiSummary(p), remote:remote.filter(Boolean).join(' · '),
+    hardware:shunt.nominalMohm ? `${model} (${shunt.nominalMohm} mΩ)` : model,
+    nominal:`${format(shunt.nominalMohm)} mΩ (${model})`,
+    equivalent:format(shunt.equivalentMohm,4)+' mΩ', shuntMv:format(p.shuntVoltageV*1000,3)+' mV',
+    sensorStatus:p.sensorOnline?'在线':'离线', onDuration:formatDurationHms(p.onDurationMs),
+    sampleRates:`${format(p.effectiveHz,1)} / ${format(p.pollHz,1)} Hz`, rotation:p.rotation+'°',
+    enableEpoch:p.enableEpoch, activeRuntime:formatDurationHms(p.activeRuntimeMs), validSamples:p.validSamples,
+    confirmed:p.localConfirmed?'是':'否',
+    leaseRequired:settings.remote_estop_lease_required == null ? null : settings.remote_estop_lease_required?'已启用':'未启用',
     fault:p.fault === 'NONE'?'无':p.fault, advice:FAULT_CODE_LABELS[p.fault] ?? '请检查设备',
     charge:format(p.chargeMah,2)+' mAh', energyMwh:format(p.energyMwh,2),
     temperature:p.hasDieTemp?'结温 '+format(p.dieTempC,2)+' °C':'无结温数据',
+  }
+  for (const key of ['ocp_debounce_ms','ovp_debounce_ms','uvp_debounce_ms','sensor_stale_timeout_ms','enable_min_interval_ms','otp_ext_c']) {
+    if (Number.isFinite(settings[key])) values[key] = settings[key]+(key === 'otp_ext_c' ? ' °C' : ' ms')
   }
   if (p.valid) {
     values.voltageV = format(p.voltageV)
@@ -854,13 +1140,12 @@ function telemetry(p) {
     values.faultPeak = format(p.faultPeak)+unit
     values.faultThreshold = format(p.faultThreshold)+unit
     values.cleared = p.conditionCleared?'是':'否'
-    values.confirmed = p.transportSource === 'usb' ? '未上报' : p.localConfirmed?'是':'否'
   }
   return values
 }
 
 export function mountPages(app, ScopeController) {
-  const templates = {overview, scope:scopeView, control, calibrate, flash, settings}
+  const templates = {overview, scope:scopeView, control, wireless, calibrate, flash, settings}
   const actions = {}, content = $('#content')
   const readings = {}
   for (const [id,template] of Object.entries(templates)) {
@@ -877,6 +1162,7 @@ export function mountPages(app, ScopeController) {
   const drawOverview = overviewRenderer(app)
   const wave = setupScope(app,ScopeController,actions)
   const protection = setupControl(app,actions,wave)
+  const radio = setupWireless(app,actions)
   const cal = setupCalibration(app,actions)
   const terminal = setupTerminal(app,actions)
   const appendLog = setupLogs(app,actions)
@@ -885,6 +1171,7 @@ export function mountPages(app, ScopeController) {
   mountFlashPanel($('#flasher'), {claimSerial:app.claimSerial,releaseSerial:app.releaseSerial,record:app.record})
   mountSplashPanel($('#splash'), {download,notify:app.notify})
   protection.fill()
+  radio.reset()
   cal.reset()
 
   const devices = all('[data-device]'), command = $('#command'), empty = $('.scope-canvas .chart-empty')
@@ -892,14 +1179,18 @@ export function mountPages(app, ScopeController) {
   function buttons() {
     const online = app.online && !app.busy, serial = online && !!app.link.sendRawLine
     command.disabled = !serial
+    $('#terminal-note').hidden = app.latest?.transportSource !== 'http'
+    const configuring = [...pending].some(key => key.startsWith('wifi-'))
+    $('#wifi-credentials fieldset').disabled = !online || configuring
     for (const el of devices) {
       const key = el.dataset.do
       let disabled = !online || pending.has(key)
       if (key === 'enable') disabled ||= app.latest?.state !== 'OFF'
       if (key === 'clear') disabled ||= app.latest?.state !== 'FAULT_LATCHED'
       if (key === 'mute') put(el,(app.settings.buzzer_mute ?? app.latest?.buzzerMuted)?'恢复蜂鸣器':'蜂鸣器静音')
-      if (key.startsWith('bench-') || ['pair','unpair','send'].includes(key)) disabled ||= !serial
-      if (['zero','apply-cal','read-cal','gain-current','gain-voltage'].includes(key)) disabled ||= cal.sampling
+      if (key === 'send') disabled ||= !serial
+      if (key.startsWith('wifi-')) disabled ||= configuring
+      if (['zero','apply-cal','reset-cal','read-cal','gain-current','gain-voltage'].includes(key)) disabled ||= cal.sampling
       if (el.disabled !== disabled) el.disabled = disabled
     }
   }
@@ -928,9 +1219,11 @@ export function mountPages(app, ScopeController) {
     preferences()
     buttons()
     wave.refs()
+    wave.update()
   }
   function connected() {
     protection.fill()
+    radio.reset()
     cal.reset()
     if (!app.latest.hasDieTemp) {
       $('#fourth').value = 'energyMwh'
@@ -939,6 +1232,8 @@ export function mountPages(app, ScopeController) {
   }
   function disconnected() {
     cal.cancelZero()
+    radio.reset()
+    wave.waveform([],null)
     pending.clear()
   }
   function sample(point) {
@@ -954,19 +1249,17 @@ export function mountPages(app, ScopeController) {
       buttons()
     }
     if (!readings[page]?.length) return
-    const values = telemetry(point)
-    values.channel ??= point && app.settings.espnow_channel
+    const values = telemetry(point,app.settings,app.calibration)
+    if (page === 'wireless') Object.assign(values,radio.render(point))
+    if (page === 'calibrate') Object.assign(values,cal.render())
     for (const el of readings[page]) {
       const key = el.dataset.read
       put(el,values[key])
       if (key === 'state' && el.dataset.state !== values.state) el.dataset.state = values.state
     }
     if (page === 'overview') drawOverview()
-    if (page === 'calibrate') {
-      cal.render()
-      terminal.flush()
-    }
+    if (page === 'calibrate') terminal.flush()
   }
   return {scope:wave.scope,appendLog,sync,render,sample,line:terminal.line,connected,disconnected,
-    resetLive:wave.resetLive,togglePause:wave.togglePause}
+    resetLive:wave.resetLive,togglePause:wave.togglePause,waveform:wave.waveform}
 }

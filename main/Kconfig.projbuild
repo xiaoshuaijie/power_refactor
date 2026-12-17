@@ -1,0 +1,17 @@
+menu "Power Sample Board Configuration"
+
+    choice POWER_METER_BOARD
+        prompt "Target hardware variant"
+        default POWER_METER_BOARD_NORMAL
+        help
+            Select the target wireless switching power meter PCB variant.
+            Normal uses INA226 (2 mOhm shunt); Pro uses xrobot-org/INA228 (0.5 mOhm shunt).
+
+        config POWER_METER_BOARD_NORMAL
+            bool "Normal (INA226, 2 mOhm shunt)"
+
+        config POWER_METER_BOARD_PRO
+            bool "Pro (INA228, 0.5 mOhm shunt)"
+    endchoice
+
+endmenu

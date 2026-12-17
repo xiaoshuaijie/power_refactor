@@ -1,0 +1,23 @@
+modules:
+  - module: xrobot-org/INA228
+    id: power_sensor
+    args:
+      - i2c: meter_i2c
+      - param:
+          i2c_addr: ProjectConstexpr::INA228_ADDRESS
+          shunt_resistor_uohm: 500
+          adcrange_div4: false
+          sample_interval_ms: 10
+          data_topic_name: "ina228_data"
+          auto_init: true
+          averaging: INA228::Averaging::AVG_1
+          bus_conv_time: INA228::ConversionTime::US_1052
+          shunt_conv_time: INA228::ConversionTime::US_1052
+          temp_conv_time: INA228::ConversionTime::US_1052
+          sample_die_temp: true
+settings:
+  monitor_sleep_ms: 2
+constexprs:
+  INA228_ADDRESS:
+    type: uint16_t
+    value: 64

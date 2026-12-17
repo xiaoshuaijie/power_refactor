@@ -81,6 +81,7 @@ export const ICONS = Object.freeze({
   overview: paths.home,
   scope: paths.waveform,
   control: paths.shield,
+  wireless: paths.wifi,
   calibrate: paths.terminal,
   flash: paths.zap,
 });

@@ -68,7 +68,7 @@ test('wallpaper clamps blur, restores preferences and resets custom images', () 
 });
 
 test('navigation icons use inline SVG and wallpaper paths resolve below the deployment directory', () => {
-  for (const id of ['overview', 'scope', 'control', 'calibrate', 'flash', 'settings']) {
+  for (const id of ['overview', 'scope', 'control', 'wireless', 'calibrate', 'flash', 'settings']) {
     assert.ok(ICONS[id]);
     assert.match(icon(id, 'nav-icon'), /^<svg class="nav-icon"/);
   }

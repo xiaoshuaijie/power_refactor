@@ -1,0 +1,50 @@
+[
+  {
+    "id": "meter-normal",
+    "variant": "normal",
+    "project": "power_sample",
+    "chip": "ESP32-C3",
+    "asset": "power-sample-normal.pmfw",
+    "mergedBin": "power-sample-normal-merged.bin",
+    "name": "功率计 · 普通版（INA226）",
+    "badge": "INA226 · 2 mΩ",
+    "description": "4 MB ESP32-C3 功率计普通版固件，支持屏幕显示、USB 串口、Wi-Fi REST 与 ESP-NOW 遥控。",
+    "bootNote": "使用数据线连接板载 USB 口；若无法自动进入下载模式，按住左键（GPIO9）按复位后松开再连接。"
+  },
+  {
+    "id": "meter-pro",
+    "variant": "pro",
+    "project": "power_sample",
+    "chip": "ESP32-C3",
+    "asset": "power-sample-pro.pmfw",
+    "mergedBin": "power-sample-pro-merged.bin",
+    "name": "功率计 · Pro 版（INA228）",
+    "badge": "INA228 · 0.5 mΩ · 结温",
+    "description": "4 MB ESP32-C3 功率计 Pro 版固件，支持 20-bit 高精度计量与芯片结温超温保护。",
+    "bootNote": "使用数据线连接板载 USB 口；烧录前请务必核对 PCB 为 Pro 版（INA228）并断开大电流负载。"
+  },
+  {
+    "id": "remote-portable",
+    "variant": "remote-portable",
+    "project": "power_meter_remote",
+    "chip": "ESP32-C3",
+    "asset": "power-meter-remote-portable.pmfw",
+    "mergedBin": "power-meter-remote-portable-merged.bin",
+    "name": "无线遥控器 · 便携按键版",
+    "badge": "低功耗休眠 · ESP-NOW v1",
+    "description": "深度休眠按键唤醒遥控固件（GPIO2=OFF, GPIO3=ON, GPIO4=PAIR），加密单播控制功率计。",
+    "bootNote": "连接便携开关板 USB 口；若芯片处于深度休眠无法识别，请按住 BOOT（GPIO9）插上 USB 进入下载模式。"
+  },
+  {
+    "id": "remote-estop",
+    "variant": "remote-estop",
+    "project": "power_meter_remote",
+    "chip": "ESP32-C3",
+    "asset": "power-meter-remote-estop.pmfw",
+    "mergedBin": "power-meter-remote-estop-merged.bin",
+    "name": "无线遥控器 · 常在线急停版",
+    "badge": "250 ms 心跳租约 · 急停",
+    "description": "持续在线硬件看门狗急停固件，按急停即刻 3 帧连发断电，断链超时自动安全关断。",
+    "bootNote": "连接急停开关板 USB 口；升级默认保留 NVS 配对信息，如无法连接请按住 BOOT 按复位。"
+  }
+]
