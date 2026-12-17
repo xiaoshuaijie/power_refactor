@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark" data-glass="on">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Power Sample Studio</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='11' fill='%23b9adff'/%3E%3Cpath d='M6 19h6l4-11 5 20 4-12h5' stroke='%23211d38' fill='none' stroke-width='3'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./css/tokens.css">
+  <link rel="stylesheet" href="./css/studio.css">
+  <link rel="preload" as="image" href="./img/backgrounds/preset1.webp">
+</head>
+<body>
+  <div id="bg" aria-hidden="true"></div>
+  <header id="titlebar">
+    <div class="brand" title="Power Sample Studio">
+      <svg width="30" height="30" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+        <rect x="1" y="1" width="34" height="34" rx="11" fill="var(--accent)"/>
+        <path d="M6 19h6l4-11 5 20 4-12h5" stroke="var(--accent-contrast)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span>Power Sample<span class="brand-light"> Studio</span></span>
+    </div>
+    <div class="connection-bar glass-soft" role="group" aria-label="设备连接">
+      <span class="connection-dot" id="connection-dot" aria-hidden="true"></span>
+      <select id="transport-select" aria-label="传输方式">
+        <option value="usb">USB 串口</option>
+        <option value="http">Wi-Fi HTTP</option>
+        <option value="demo">离线演示</option>
+      </select>
+      <select id="interval-select" aria-label="采样间隔">
+        <option value="20">20ms</option>
+        <option value="50">50ms</option>
+        <option value="100">100ms</option>
+        <option value="200">200ms</option>
+      </select>
+      <input id="device-ip" aria-label="设备 IP 地址" placeholder="192.168.4.1" autocomplete="off" spellcheck="false" hidden>
+      <button id="connect-btn" class="f-btn primary">连接</button>
+    </div>
+    <div class="link-info">
+      <span id="link-chip" class="top-chip" role="status">未连接</span>
+      <span id="link-rate" class="top-chip" aria-label="实时采样率">— Hz</span>
+    </div>
+    <button id="global-stop" class="stop-button" aria-keyshortcuts="Escape" title="紧急关断输出（Esc）" disabled>
+      <span class="stop-square"></span>紧急关断<kbd>Esc</kbd>
+    </button>
+    <button id="theme-toggle" class="icon-btn" title="切换明暗主题" aria-label="切换明暗主题"></button>
+  </header>
+  <nav id="sidebar" class="glass" aria-label="主导航">
+    <div id="nav-rail">
+      <div id="nav-pill" aria-hidden="true"></div>
+      <button class="nav-item active" data-page="overview" aria-label="运行总览" aria-current="page"></button>
+      <button class="nav-item" data-page="scope" aria-label="波形监控"></button>
+      <button class="nav-item" data-page="control" aria-label="输出与保护"></button>
+      <button class="nav-item" data-page="calibrate" aria-label="校准与诊断"></button>
+      <button class="nav-item" data-page="flash" aria-label="固件与开机动画"></button>
+      <button class="nav-item" data-page="settings" aria-label="连接与外观"></button>
+    </div>
+  </nav>
+  <div id="demo-banner" role="status" hidden>
+    <span class="demo-label">DEMO</span>离线演示 · 数据由本机模拟，未连接设备
+    <button data-action="demo-off">退出演示</button>
+  </div>
+  <section id="error-report" role="alert" aria-label="故障诊断" hidden>
+    <details open>
+      <summary class="error-report-heading">
+        <strong id="error-report-code">故障诊断</strong>
+        <span id="error-report-stage"></span>
+      </summary>
+      <p id="error-report-message"></p>
+      <div class="error-report-actions">
+        <button class="f-btn" data-action="copy-error">复制诊断</button>
+        <button class="f-btn" data-action="export-error">导出故障档案</button>
+        <button class="f-btn" data-action="dismiss-error">收起诊断</button>
+        <details><summary>判断条件与现场数据</summary><pre id="error-report-detail"></pre></details>
+      </div>
+    </details>
+  </section>
+  <main id="content" tabindex="-1"></main>
+  <footer id="statusbar">
+    <span id="bottom-status">设备未连接</span>
+    <span>ESP32-C3 · INA226 / INA228</span>
+    <span id="bottom-clock"></span>
+  </footer>
+  <div id="toast-stack" aria-live="polite"></div>
+  <div id="modal-root"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

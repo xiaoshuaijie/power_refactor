@@ -1,0 +1,121 @@
+/* Default palette also paints the first frame before appearance.js starts. */
+:root {
+  color-scheme: dark;
+  --font: "MiSans", "Segoe UI Variable Display", -apple-system, "Segoe UI",
+          "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  --mono: ui-monospace, "Cascadia Mono", Consolas, Menlo, "Microsoft YaHei UI", monospace;
+  font-family: var(--font);
+  font-variant-numeric: tabular-nums;
+  --accent: #b9adff;
+  --accent-rgb: 185, 173, 255;
+  --accent-soft: rgba(var(--accent-rgb), .16);
+  --accent-dim: rgba(var(--accent-rgb), .08);
+  --accent-hover: rgba(var(--accent-rgb), .35);
+  --accent-active: rgba(var(--accent-rgb), .55);
+  --accent-border: rgba(var(--accent-rgb), .45);
+  --accent-glow: rgba(var(--accent-rgb), .38);
+  --accent-contrast: #211d38;
+  --accent-highlight: #cdc4ff;
+  --accent-text: #d9d2ff;
+
+  /* Safety and channel colors stay independent of user-selected accents. */
+  --coral: #ff9e8e;
+  --coral-soft: #ff80661f;
+  --coral-border: #ff9e8e5c;
+  --emerald: #82e3be;
+  --emerald-soft: #54e7ac22;
+  --amber: #f5c979;
+  --amber-soft: #f9be5324;
+  --sky: #93caff;
+  --stop-bg: #3b2722;
+  --fault-bg: rgba(82, 30, 36, .94);
+  --fault-text: #ffe4df;
+
+  --bg-page: #201e30;
+  --scrim: linear-gradient(115deg, #111124b8, #211c3b82);
+  --text-1: #f2f2f8;
+  --text-2: #dedde9;
+  --text-3: #c4c2d3;
+  --inset: #ffffff0c;
+  --glass: rgba(0, 0, 0, .25);
+  --glass-strong: rgba(0, 0, 0, .45);
+  --glass-soft: rgba(0, 0, 0, .16);
+  --glass-border: #ffffff1a;
+  --glass-border-outer: #ffffff29;
+  --popover: #211f34f2;
+  --line: var(--glass-border-outer);
+  --glint: inset 0 1px 0 #ffffff14;
+  --glass-shadow: 0 8px 32px #00000059;
+  --glass-shadow-lg: 0 16px 48px #00000073;
+  --surface-blur: 16px;
+  --frost: blur(var(--surface-blur)) saturate(1.3);
+  --bar-frost: blur(18px) saturate(1.25);
+  --radius-card: 20px;
+  --radius-md: 14px;
+  --radius-sm: 10px;
+  --radius-pill: 999px;
+  --gap: 16px;
+  --titlebar-h: 62px;
+  --sidebar-w: 62px;
+  --left: calc(var(--sidebar-w) + 34px);
+  --right: 26px;
+  --ease-out: cubic-bezier(.4, 0, .2, 1);
+  --ease-spring: cubic-bezier(.34, 1.3, .4, 1);
+  --fast: .18s var(--ease-out);
+  --spring: .42s var(--ease-spring);
+  --fade: .5s ease-in-out;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --accent-text: #645d8a;
+  --coral: #ad3927;
+  --coral-soft: #ed674c1c;
+  --coral-border: #b9534259;
+  --emerald: #0c7050;
+  --emerald-soft: #1da97e20;
+  --amber: #885407;
+  --amber-soft: #da920622;
+  --sky: #215f9c;
+  --stop-bg: #fff0eb;
+  --fault-bg: rgba(255, 242, 240, .96);
+  --fault-text: #6e2318;
+  --bg-page: #f2f3f6;
+  --scrim: rgba(248, 247, 255, .46);
+  --text-1: #17191e;
+  --text-2: #363645;
+  --text-3: #555565;
+  --inset: rgba(88, 80, 140, .075);
+  --glass: rgba(255, 255, 255, .64);
+  --glass-strong: rgba(255, 255, 255, .84);
+  --glass-soft: rgba(255, 255, 255, .50);
+  --glass-border: rgba(30, 34, 54, .09);
+  --glass-border-outer: rgba(30, 34, 54, .15);
+  --popover: #fcfbfff5;
+  --glint: inset 0 1px 0 #ffffffbd;
+  --glass-shadow: 0 8px 32px #5a647823, 0 2px 8px #5a647814;
+  --glass-shadow-lg: 0 16px 48px #5a64782e, 0 4px 12px #5a64781a;
+}
+
+:root[data-glass="off"] {
+  --surface-blur: 0px;
+  --frost: none;
+  --bar-frost: none;
+  --glass: #15151b;
+  --glass-soft: #212129;
+  --glass-strong: #18181e;
+  --popover: #24242b;
+  --fault-bg: #522027;
+  --glass-border: #303037;
+  --glass-border-outer: #42424c;
+  --glint: inset 0 0 transparent;
+}
+:root[data-theme="light"][data-glass="off"] {
+  --glass: #fff;
+  --glass-strong: #fff;
+  --glass-soft: #f7f7fa;
+  --popover: #fff;
+  --fault-bg: #fff2f0;
+  --glass-border: #e4e4ea;
+  --glass-border-outer: #d1d1db;
+}
