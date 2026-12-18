@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 DEFAULT_OUT = Path(__file__).resolve().parents[1] / "main/application/comms/web_assets.hpp"
-BUDGET = 8192
+BUDGET = 12288
 
 HTML = r"""<!doctype html>
 <html lang="zh-CN">
@@ -46,14 +46,15 @@ button:disabled{opacity:.5;cursor:default}
 #note:empty{display:none}
 #lcd{display:grid;grid-template-columns:repeat(3,1fr)}
 #limits label:last-child{grid-column:span 2}
+/* monitor-css */
 .monitor-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .monitor-grid input{padding:6px;margin:6px 0 12px}
 .monitor-grid .above output{color:var(--red)}
 .monitor-grid b{color:var(--mint)}
-@media(max-width:460px){
+@media(max-width:500px),(min-width:801px) and (max-width:1070px){
 .monitor-grid{grid-template-columns:100%}
 .monitor-grid>div{display:grid;grid-template-columns:44% auto;gap:0 12px}
-.monitor-grid label{grid-row:span 3}
+.monitor-grid label{grid-row:span 2}
 }
 canvas{width:100%;height:235px;display:block;background:#0b121c;border-radius:8px}
 p{margin:10px 0}
@@ -159,10 +160,10 @@ async function api(path,method='GET',body) {
 const renderMonitor = mountMonitor($('monitor'),async body=>{
   await api('monitor','POST',body)
   statusView(await api('status'))
-},e=>show('note','计数操作失败 · '+e.message))
+},e=>show('note','计数操作失败 · '+e.message),body=>api('monitor/history','POST',body))
 let muted
 function statusView({board,power:p,meter:m,net:n,monitor}) {
-  renderMonitor(monitor)
+  renderMonitor(monitor,true,m.valid && p.sensor_online)
   show('link',m.valid?'实时':'采样无效')
   $('link').className=m.valid?'':'warn'
   show('board',board+' · '+m.sensor+(p.sensor_online?'':' 离线'))
@@ -351,7 +352,9 @@ def main():
     parser.add_argument("--dump-html", type=Path, help="also write the uncompressed page")
     args = parser.parse_args()
     monitor = (Path(__file__).resolve().parents[1] / "web/src/monitor.js").read_text(encoding="utf-8")
-    html_bytes = HTML.replace("/* monitor-module */", monitor.replace("export ", "")).encode("utf-8")
+    styles = (Path(__file__).resolve().parents[1] / "web/public/css/monitor.css").read_text(encoding="utf-8")
+    html = HTML.replace("/* monitor-module */", monitor.replace("export ", ""))
+    html_bytes = html.replace("/* monitor-css */", styles).encode("utf-8")
     gz = gzip.compress(html_bytes, compresslevel=9, mtime=0)
     # Python 3.11/3.12 delegate the OS byte to zlib. Use gzip's portable value.
     gz = gz[:9] + b"\xff" + gz[10:]

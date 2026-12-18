@@ -1221,7 +1221,7 @@ export function mountPages(app, ScopeController) {
     const link = app.link
     await link.setMonitor(body)
     if (link === app.link) await link.getStatus()
-  }, app.fail)
+  }, app.fail, body => app.link.getMonitorHistory(body))
   const drawOverview = overviewRenderer(app)
   const wave = setupScope(app,ScopeController,actions)
   const protection = setupControl(app,actions,wave)
@@ -1313,7 +1313,7 @@ export function mountPages(app, ScopeController) {
       wasSampling = cal.sampling
       buttons()
     }
-    if (page === 'overview') renderMonitor(point?.monitor, app.online)
+    renderMonitor(point?.monitor, app.online, point?.valid && point.sensorOnline)
     if (!readings[page]?.length) return
     const values = telemetry(point,app.settings,app.calibration)
     if (page === 'wireless') Object.assign(values,radio.render(point))

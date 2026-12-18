@@ -647,27 +647,54 @@ struct MonitorLimits
   float current = -1.f;
 };
 
+// Only completed intervals enter the ring. Publish the open interval in status.
+static constexpr size_t MONITOR_HISTORY_SIZE = 64U;
+enum class MonitorInput : uint8_t
+{
+  POWER,
+  VOLTAGE,
+  CURRENT
+};
+struct MonitorEvent
+{
+  uint32_t session = 0;
+  uint32_t number = 0;
+  uint32_t start_ms = 0;
+  uint32_t duration_ms = 0;
+  float peak = 0.f;
+};
+
 struct MonitorChannel
 {
   float peak = 0.f;
   uint32_t count = 0;
+  uint32_t over_samples = 0;
+  uint32_t over_ms = 0;
   bool above = false;
+  MonitorEvent active{};
 
-  void Observe(float value, float limit)
+  void Advance(uint32_t dt)
   {
-    if (value > peak) peak = value;
-    const bool over = limit >= 0.f && value > limit;
-    if (over && !above) ++count;
-    above = over;
+    if (!above) return;
+    over_ms += dt;
+    active.duration_ms += dt;
   }
 };
 
 struct MonitorSession
 {
   bool running = false;
+  uint32_t session = 0;  // Device uptime at start, also the origin for event timestamps.
   uint32_t samples = 0;
   MonitorLimits limits{};
   MonitorChannel power{}, voltage{}, current{};
+
+  const MonitorChannel& Channel(MonitorInput input) const
+  {
+    return input == MonitorInput::POWER     ? power
+           : input == MonitorInput::VOLTAGE ? voltage
+                                            : current;
+  }
 };
 
 /// @brief 功率计全局权威状态快照（由 PowerControl 单一生产）
@@ -1072,6 +1099,7 @@ class IAppFacade
 
   /// @brief 无锁读取最新功率计状态快照 / Lock-free read of latest PowerSnapshot.
   virtual PowerSnapshot GetPowerSnapshot() const = 0;
+  virtual MonitorEvent GetMonitorEvent(MonitorInput input, uint32_t number) const = 0;
 
   /// @brief 无锁读取最新极值波形快照到调用方缓冲（避免大结构体占栈）。
   ///        Lock-free copy of latest WaveformSnapshot into caller storage (stack-safe).

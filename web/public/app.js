@@ -3730,6 +3730,9 @@ var SerialTransport = class {
   async updateSettings(patch) {
     return this.request("settings", settingsPatch(patch, true));
   }
+  getMonitorHistory(body) {
+    return this.request("monitor_history", body);
+  }
   setMonitor(body) {
     return this.request("monitor", body);
   }
@@ -4003,6 +4006,9 @@ var HttpTransport = class _HttpTransport {
   async updateSettings(patch) {
     return this.request("settings", "PUT", settingsPatch(patch));
   }
+  getMonitorHistory(body) {
+    return this.request("monitor/history", "POST", body);
+  }
   setMonitor(body) {
     return this.request("monitor", "POST", body);
   }
@@ -4117,15 +4123,23 @@ function loadCurrent(scenario, ms) {
 function validSettings(s) {
   return s.ovp_v > 0 && s.ovp_v <= 100 && s.uvp_v >= 0 && s.uvp_v < s.ovp_v && s.ocp_a > 0 && s.ocp_a <= 500 && s.otp_c > 0 && s.otp_c <= 150 && Number.isInteger(s.remote_lease_ms) && s.remote_lease_ms >= 200 && s.remote_lease_ms <= 6e4 && Number.isInteger(s.espnow_channel) && s.espnow_channel >= 1 && s.espnow_channel <= 14 && ["ap", "sta", "off"].includes(s.wifi_mode);
 }
-function newMonitor(limits = {}) {
-  const channel = (key) => ({ limit: limits[key] ?? null, peak: 0, count: 0, above: false });
+function newMonitor(limits = {}, session = 0) {
+  const channel = (key) => ({ limit: limits[key] ?? null, peak: 0, count: 0, above: false, over_ms: 0, over_samples: 0, events: [] });
   return {
     running: limits.action === "start",
+    session,
     samples: 0,
     power: channel("power"),
     voltage: channel("voltage"),
     current: channel("current")
   };
+}
+function finishEvent(channel) {
+  if (!channel.above) return;
+  channel.events.push(channel.active);
+  if (channel.events.length > 64) channel.events.shift();
+  delete channel.active;
+  channel.above = false;
 }
 var DemoTransport = class {
   constructor({ onTelemetry, onText, scenario = "motor_burst" } = {}) {
@@ -4280,7 +4294,19 @@ var DemoTransport = class {
       m.samples++;
       for (const [channel, value] of [[m.power, Math.abs(p)], [m.voltage, v], [m.current, Math.abs(i)]]) {
         const over = channel.limit != null && value > channel.limit;
-        if (over && !channel.above) channel.count++;
+        if (channel.above) {
+          channel.over_ms += dt;
+          channel.active[1] += dt;
+          if (!over) finishEvent(channel);
+        }
+        if (over) {
+          if (!channel.above) {
+            channel.count++;
+            channel.active = [d.ts_ms - m.session, 0, value];
+          }
+          channel.over_samples++;
+          channel.active[2] = Math.max(channel.active[2], value);
+        }
         channel.above = over;
         channel.peak = Math.max(channel.peak, value);
       }
@@ -4404,9 +4430,22 @@ var DemoTransport = class {
     this.sample(0);
     return ok();
   }
+  async getMonitorHistory({ channel, session, since = 0 }) {
+    const m = this.device.monitor;
+    const c = m[channel];
+    if (session !== m.session || !c?.events) reject("INVALID_ARG");
+    const total = c.count - Number(c.above);
+    return { session, total, events: c.events.slice(Math.max(0, c.events.length + since - total)) };
+  }
   async setMonitor(body) {
-    if (body.action === "stop") this.device.monitor.running = false;
-    else this.device.monitor = newMonitor(body);
+    const m = this.device.monitor;
+    if (body.action === "stop") {
+      m.running = false;
+      for (const c of [m.power, m.voltage, m.current]) finishEvent(c);
+    } else {
+      if (m.running || !["start", "reset"].includes(body.action)) reject("INVALID_ARG");
+      this.device.monitor = newMonitor(body, this.device.ts_ms);
+    }
     this.sample(0);
     return ok();
   }
@@ -5024,38 +5063,153 @@ var ScopeController = class {
 
 // src/monitor.js
 var monitorChannels = { power: ["\u529F\u7387", "W"], voltage: ["\u7535\u538B", "V"], current: ["\u7535\u6D41", "A"] };
-function mountMonitor(root, submit, report) {
+var channelKeys = Object.keys(monitorChannels);
+var monitorTime = (ms) => (ms / 1e3).toFixed(3) + " \u79D2";
+var displayLimit = (n) => Number(n.toPrecision(7));
+function mergeMonitorEvents(log, response) {
+  const { total, events } = response;
+  const first = total - events.length + 1;
+  events.forEach(([start, duration, peak], i) => {
+    if (first + i > log.total) log.rows.push([first + i, start, duration, peak]);
+  });
+  log.total = Math.max(total, log.total);
+  if (log.rows.length > 1e4) log.rows.splice(0, log.rows.length - 1e4);
+}
+function mountMonitor(root, submit, report, getHistory) {
   root.innerHTML = `<h2 class="card-heading">\u672C\u6B21\u76D1\u6D4B <small class="subtle"></small></h2>
     <div class="monitor-grid">${Object.entries(monitorChannels).map(([key, [name, unit]]) => `<div><label>${name}\u4E0A\u9650 (${unit})<input type="number" step="any" min="0" name="${key}" placeholder="\u4EC5\u8BB0\u5F55\u5CF0\u503C"></label>
-       <span>\u6700\u9AD8${name}</span><b>\u2014</b><output>\u2014</output></div>`).join("")}</div>
-    <p class="card-note">\u529F\u7387\u548C\u7535\u6D41\u53D6\u7EDD\u5BF9\u503C\u3002\u6301\u7EED\u8D85\u9650\u8BA1 1 \u6B21\uFF0C\u56DE\u843D\u540E\u518D\u8D85\u9650\u53E6\u8BA1\u3002\u4EC5\u7EDF\u8BA1\uFF0C\u4E0D\u89E6\u53D1\u5173\u65AD\u3002</p>
+       <span>\u6700\u9AD8${name}</span><b>\u2014</b>
+       <output>\u2014</output>
+       <dl><dt>\u8D85\u9650\u4E8B\u4EF6</dt><dd>\u2014</dd><dt>\u8D85\u9650\u91C7\u6837\u70B9</dt><dd>\u2014</dd><dt>\u7D2F\u8BA1\u8D85\u9650</dt><dd>\u2014</dd></dl>
+      </div>`).join("")}</div>
+    <p class="card-note">\u8FDE\u7EED\u8D85\u9650\u7B97 1 \u6B21\u4E8B\u4EF6\uFF0C\u671F\u95F4\u6BCF\u4E2A\u8D85\u9650\u70B9\u90FD\u8BA1\u6570\u3002\u529F\u7387\u3001\u7535\u6D41\u53D6\u7EDD\u5BF9\u503C\u3002\u4EC5\u7EDF\u8BA1\uFF0C\u4E0D\u89E6\u53D1\u5173\u65AD\u3002</p>
     <div class="card-actions row"><button class="f-btn primary accent">\u5F00\u59CB\u8BA1\u6570</button>
-    <button class="f-btn">\u505C\u6B62\u8BA1\u6570</button><button class="f-btn">\u6E05\u7A7A\u672C\u6B21</button></div>`;
-  const [start, stop2, reset] = root.querySelectorAll("button");
+    <button class="f-btn">\u505C\u6B62\u8BA1\u6570</button><button class="f-btn">\u6E05\u7A7A\u672C\u6B21</button></div>
+    <details class="event-history"><summary>\u8D85\u9650\u5386\u53F2\u8BB0\u5F55</summary>
+      <div class="toolbar row">
+        <select aria-label="\u5386\u53F2\u901A\u9053">${channelKeys.map((k) => `<option value="${k}">${monitorChannels[k][0]}</option>`).join("")}</select>
+        <button class="f-btn">\u5BFC\u51FA\u6B64\u901A\u9053 CSV</button>
+      </div>
+      <p class="card-note"></p>
+      <div class="event-scroll"><table><thead><tr><th>\u4E8B\u4EF6</th><th>\u8DDD\u5F00\u59CB</th><th>\u6301\u7EED\u65F6\u957F</th><th>\u5CF0\u503C</th></tr></thead><tbody></tbody></table></div>
+    </details>`;
+  const [start, stop2, reset, download2] = root.querySelectorAll("button");
+  const details = root.querySelector("details"), select = details.querySelector("select");
+  const tbody = details.querySelector("tbody"), note = details.querySelector("p");
   const rows = [...root.querySelectorAll(".monitor-grid > div")].map((el) => ({
     el,
     input: el.querySelector("input"),
     peak: el.querySelector("b"),
-    count: el.querySelector("output")
+    state: el.querySelector("output"),
+    stats: el.querySelectorAll("dd")
   }));
-  let current2, busy = false, synced = false;
-  function render2(m, online = true) {
+  let current2, busy = false, synced = false, connected = false, valid = false;
+  let logs = {}, session, fetching = false, nextFetch = 0, lastDraw = "";
+  const completed = (c) => c.count - Number(c.above);
+  const write = (el, text) => {
+    if (el.textContent !== text) el.textContent = text;
+  };
+  async function syncHistory() {
+    if (fetching || !connected || session == null || performance.now() < nextFetch) return;
+    const batch = logs;
+    fetching = true;
+    try {
+      for (const channel of channelKeys) {
+        if (logs !== batch || !connected) break;
+        const log = batch[channel];
+        if (completed(current2[channel]) <= log.total) continue;
+        const data = await getHistory({ channel, session, since: log.total });
+        if (logs !== batch || data.session !== session) break;
+        mergeMonitorEvents(log, data);
+        log.error = false;
+      }
+    } catch {
+      if (logs === batch) for (const key of channelKeys) {
+        if (current2 && completed(current2[key]) > logs[key].total) logs[key].error = true;
+      }
+    } finally {
+      fetching = false;
+      if (logs === batch) nextFetch = performance.now() + 500;
+      drawHistory();
+    }
+  }
+  function drawHistory() {
+    if (!details.open) return;
+    const key = select.value, log = logs[key], c = current2?.[key];
+    const pending2 = log && c && completed(c) > log.total;
+    const count = (log?.rows.length ?? 0) + Number(!!c?.active);
+    download2.disabled = !connected || !count || !!pending2;
+    const signature = [key, session, log?.total, c?.count, c?.active, log?.error, connected].join("/");
+    if (lastDraw === signature) return;
+    lastDraw = signature;
+    const missing = log ? log.total - log.rows.length : 0;
+    const hint = !connected ? "\u672A\u8FDE\u63A5" : session == null ? "\u6B64\u56FA\u4EF6\u4E0D\u652F\u6301\u5386\u53F2\uFF0C\u8BF7\u5347\u7EA7" : pending2 ? log.error ? "\u8BFB\u53D6\u5931\u8D25\uFF0C\u6B63\u5728\u91CD\u8BD5" : "\u540C\u6B65\u4E2D\u2026" : !count ? "\u6B64\u901A\u9053\u6682\u65E0\u8D85\u9650\u4E8B\u4EF6" : `\u5DF2\u8BB0\u5F55 ${count} \u6B21${missing ? "\uFF0C\u6709 " + missing + " \u6B21\u8F83\u65E9\u4E8B\u4EF6\u672A\u4FDD\u7559" : ""}\u3002${count > 64 ? "\u8868\u683C\u663E\u793A\u6700\u8FD1 64 \u6B21\uFF0C\u5BFC\u51FA\u53EF\u67E5\u770B\u5DF2\u8BB0\u5F55\u7684\u5168\u90E8\u4E8B\u4EF6\u3002" : ""}`;
+    write(note, hint);
+    const list = log && c ? log.rows.slice(c.active ? -63 : -64).reverse() : [];
+    if (c?.active) list.unshift([c.count, ...c.active, true]);
+    const fragment = document.createDocumentFragment();
+    for (const [n, t, ms, peak, open] of list) {
+      const tr = document.createElement("tr");
+      for (const text of [n + (open ? " \xB7 \u8FDB\u884C\u4E2D" : ""), monitorTime(t), monitorTime(ms), peak.toFixed(4) + " " + monitorChannels[key][1]]) {
+        const td = document.createElement("td");
+        td.textContent = text;
+        tr.append(td);
+      }
+      fragment.append(tr);
+    }
+    tbody.replaceChildren(fragment);
+  }
+  select.onchange = details.ontoggle = drawHistory;
+  download2.onclick = () => {
+    const key = select.value, c = current2[key], [name, unit] = monitorChannels[key];
+    const data = logs[key].rows.map((r) => [...r, "\u5DF2\u7ED3\u675F"]);
+    if (c.active) data.push([c.count, ...c.active, "\u8FDB\u884C\u4E2D"]);
+    const header2 = `\u4E8B\u4EF6\u7F16\u53F7,\u8DDD\u5F00\u59CB(ms),\u6301\u7EED\u65F6\u957F(ms),${name}\u5CF0\u503C(${unit}),\u72B6\u6001,\u4E0A\u9650(${unit})`;
+    const csv = [header2, ...data.map((row2) => [...row2, displayLimit(c.limit)].join(","))].join("\r\n");
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+    link.download = `monitor-${session}-${key}.csv`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5e3);
+  };
+  function render2(m, online = true, sampleValid = true) {
+    connected = online;
+    valid = sampleValid;
     current2 = m;
     const running = !!m?.running;
     const locked = !online || busy || !m;
     start.disabled = locked || running;
     stop2.disabled = locked || !running;
     reset.disabled = locked || running || !m?.samples;
-    root.querySelector("small").textContent = !online ? "\u672A\u8FDE\u63A5" : !m ? "\u8BF7\u5347\u7EA7\u8BBE\u5907\u56FA\u4EF6" : (running ? "\u8BA1\u6570\u4E2D" : m.samples ? "\u5DF2\u505C\u6B62" : "\u5F85\u5F00\u59CB") + " \xB7 " + m.samples + " \u4E2A\u6709\u6548\u6837\u672C";
-    for (const { el, input, peak, count } of rows) {
-      const channel = m?.[input.name], unit = monitorChannels[input.name][1];
+    const changed = m?.session !== session;
+    if (changed) {
+      session = m?.session;
+      logs = session == null ? {} : Object.fromEntries(channelKeys.map((key) => [key, { total: 0, rows: [] }]));
+      nextFetch = 0;
+      lastDraw = "";
+      if (m) select.value = channelKeys.find((key) => m[key].limit != null) || "power";
+    }
+    write(root.querySelector("small"), !online ? "\u672A\u8FDE\u63A5" : !m ? "\u8BF7\u5347\u7EA7\u8BBE\u5907\u56FA\u4EF6" : (running ? "\u8BA1\u6570\u4E2D" : m.samples ? "\u5DF2\u505C\u6B62" : "\u5F85\u5F00\u59CB") + " \xB7 " + m.samples + " \u4E2A\u6709\u6548\u6837\u672C" + (session == null ? " \xB7 \u5347\u7EA7\u56FA\u4EF6\u53EF\u67E5\u770B\u65F6\u957F\u53CA\u5386\u53F2" : ""));
+    for (const { el, input, peak, state: state4, stats } of rows) {
+      const c = m?.[input.name], unit = monitorChannels[input.name][1];
       input.disabled = busy || running;
-      if (m && (running || !synced)) input.value = channel.limit == null ? "" : Number(channel.limit.toPrecision(7));
-      peak.textContent = m?.samples ? channel.peak.toFixed(4) + " " + unit : "\u2014";
-      count.textContent = channel?.limit == null ? "\u672A\u8BBE\u4E0A\u9650" : "\u8D85\u8FC7 " + Number(channel.limit.toPrecision(7)) + " " + unit + " \xB7 " + channel.count + " \u6B21";
-      el.classList.toggle("above", running && !!channel?.above);
+      if (m && (running || !synced || changed && m.samples)) {
+        const value = c.limit == null ? "" : String(displayLimit(c.limit));
+        if (input.value !== value) input.value = value;
+      }
+      write(peak, m?.samples ? c.peak.toFixed(4) + " " + unit : "\u2014");
+      const enabled = c?.limit != null;
+      const status = !online ? "\u672A\u8FDE\u63A5" : !enabled ? "\u672A\u8BBE\u4E0A\u9650" : !running ? "\u5DF2\u505C\u6B62" : !m.samples || !valid ? "\u7B49\u5F85\u6709\u6548\u91C7\u6837" : c.above ? "\u8D85\u9650\u4E2D" : "\u6B63\u5E38";
+      write(state4, status + (enabled ? " \xB7 \u4E0A\u9650 " + displayLimit(c.limit) + " " + unit : ""));
+      el.classList.toggle("above", status === "\u8D85\u9650\u4E2D");
+      el.classList.toggle("normal", status === "\u6B63\u5E38");
+      write(stats[0], enabled ? c.count + " \u6B21" : "\u2014");
+      write(stats[1], enabled && c.over_samples != null ? c.over_samples + " \u70B9" : "\u2014");
+      write(stats[2], enabled && c.over_ms != null ? monitorTime(c.over_ms) : "\u2014");
     }
     synced = !!m;
+    drawHistory();
+    syncHistory();
   }
   async function send(action2) {
     const body = { action: action2 };
@@ -5065,16 +5219,16 @@ function mountMonitor(root, submit, report) {
         if (input.value !== "") body[input.name] = input.valueAsNumber;
       }
     }
-    if (action2 !== "stop" && current2?.samples && !window.confirm(action2 === "start" ? "\u5F00\u59CB\u65B0\u4E00\u8F6E\u8BA1\u6570\u4F1A\u66FF\u6362\u4E0A\u6B21\u76D1\u6D4B\u7ED3\u679C\uFF0C\u7EE7\u7EED\u5417\uFF1F" : "\u6E05\u7A7A\u672C\u6B21\u76D1\u6D4B\u7ED3\u679C\uFF1F\u7D2F\u8BA1\u7535\u80FD\u4FDD\u6301\u4E0D\u53D8\u3002")) return;
+    if (action2 !== "stop" && current2?.samples && !window.confirm(action2 === "start" ? "\u5F00\u59CB\u65B0\u4E00\u8F6E\u4F1A\u66FF\u6362\u4E0A\u6B21\u7ED3\u679C\u548C\u5386\u53F2\uFF0C\u7EE7\u7EED\u5417\uFF1F" : "\u6E05\u7A7A\u672C\u6B21\u76D1\u6D4B\u548C\u5386\u53F2\uFF1F\u7D2F\u8BA1\u7535\u80FD\u4FDD\u6301\u4E0D\u53D8\u3002")) return;
     busy = true;
-    render2(current2);
+    render2(current2, connected, valid);
     try {
       await submit(body);
     } catch (error) {
       report(error);
     } finally {
       busy = false;
-      render2(current2);
+      render2(current2, connected, valid);
     }
   }
   start.onclick = () => send("start");
@@ -15057,7 +15211,7 @@ function mountPages(app, ScopeController2) {
     const link = app.link;
     await link.setMonitor(body);
     if (link === app.link) await link.getStatus();
-  }, app.fail);
+  }, app.fail, (body) => app.link.getMonitorHistory(body));
   const drawOverview = overviewRenderer(app);
   const wave = setupScope(app, ScopeController2, actions);
   const protection = setupControl(app, actions, wave);
@@ -15151,7 +15305,7 @@ function mountPages(app, ScopeController2) {
       wasSampling = cal.sampling;
       buttons();
     }
-    if (page === "overview") renderMonitor(point?.monitor, app.online);
+    renderMonitor(point?.monitor, app.online, point?.valid && point.sensorOnline);
     if (!readings[page]?.length) return;
     const values = telemetry(point, app.settings, app.calibration);
     if (page === "wireless") Object.assign(values, radio.render(point));

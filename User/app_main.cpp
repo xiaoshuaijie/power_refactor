@@ -102,7 +102,7 @@ alignas(size_t) uint8_t lcd_spi_tx_buf[2U * LCD_DMA_BYTES] = {};
       0U, true);
 
   // USB Serial/JTAG CDC backend (exclusive owner; IDF consoles disabled in sdkconfig).
-  static LibXR::ESP32CDCJtag usb_cdc(1024, 4096, 8);
+  static LibXR::ESP32CDCJtag usb_cdc(1024, 6144, 8);
   LibXR::STDIO::read_ = usb_cdc.read_port_;
   LibXR::STDIO::write_ = usb_cdc.write_port_;
 

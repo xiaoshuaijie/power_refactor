@@ -469,6 +469,7 @@ enum class ParsedCmdKind : uint8_t
   DIAGNOSTICS,
   DISPLAY,
   MONITOR,
+  MONITOR_HISTORY,
 };
 
 /// @brief 解析后的控制台命令结构（零堆、宿主可测） / Parsed command payload (zero heap).
@@ -548,6 +549,8 @@ struct WifiRequest
   WifiMode mode = WifiMode::OFF;
 };
 
+size_t FormatMonitorHistory(const IAppFacade& facade, const char* line, size_t len,
+                            uint32_t id, char* out, size_t cap) noexcept;
 bool ParseMonitor(const char* body, size_t len, ControlCommand& cmd) noexcept;
 void ParseCalibration(const char* body, size_t len, ParsedCommand& cmd) noexcept;
 CommandResult ApplyCalibration(const ParsedCommand& cmd, IAppFacade& facade,
@@ -616,7 +619,7 @@ class UsbConsoleProcessor
 {
  public:
   static constexpr size_t kMaxLineBytes = 384U;
-  static constexpr size_t kMaxResponseBytes = 2048U;
+  static constexpr size_t kMaxResponseBytes = 3072U;
   static constexpr uint32_t kMinStreamIntervalMs = 20U;
   static constexpr uint32_t kMaxStreamIntervalMs = 10000U;
 

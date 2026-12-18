@@ -704,6 +704,19 @@ void TestMonitor()
   EXPECT_EQ(m.power.peak, 120.f);
   EXPECT_EQ(m.current.count, 2U);
   EXPECT_EQ(m.voltage.count, 1U);
+  EXPECT_EQ(m.voltage.over_samples, 5U);
+  EXPECT_EQ(m.voltage.over_ms, 5U);
+  EXPECT_EQ(m.current.over_samples, 4U);
+  EXPECT_EQ(m.current.over_ms, 4U);
+  EXPECT_FALSE(m.current.above);
+  const auto first = ctrl.GetMonitorEvent(MonitorInput::CURRENT, 1);
+  EXPECT_EQ(first.start_ms, 1U);
+  EXPECT_EQ(first.duration_ms, 3U);
+  EXPECT_EQ(first.peak, 4.f);
+  const auto last = ctrl.GetMonitorEvent(MonitorInput::POWER, 2);
+  EXPECT_EQ(last.start_ms, 6U);
+  EXPECT_EQ(last.duration_ms, 1U);
+  EXPECT_EQ(last.peak, 120.f);
   EXPECT_FALSE(m.running);
   EXPECT_FALSE(h.hw_output);
   cmd.type = CommandType::MONITOR_START;
@@ -713,6 +726,47 @@ void TestMonitor()
   m = ctrl.GetSnapshot().monitor;
   EXPECT_EQ(m.power.count, 0U);
   EXPECT_EQ(m.power.peak, 24.f);
+  EXPECT_EQ(m.power.over_samples, 0U);
+  EXPECT_EQ(m.power.over_ms, 0U);
+}
+
+void TestMonitorHistoryWrap()
+{
+  PowerControl ctrl({});
+  ControlCommand cmd{};
+  cmd.type = CommandType::MONITOR_START;
+  cmd.limits.voltage = 4.1f;
+  const uint32_t origin = UINT32_MAX - 30;
+  EXPECT_EQ(ctrl.ProcessCommandImmediate(cmd, origin), CommandResult::OK);
+  const auto point = [&](uint32_t t, float v)
+  {
+    EXPECT_TRUE(ctrl.PushSample(MakeGoodSample(origin + t, v), {}));
+    ctrl.Step(origin + t);
+  };
+  for (unsigned i = 0; i < 70; ++i)
+  {
+    point(40 * i + 1, 4.2f);
+    point(40 * i + 11, 4.3f);
+    point(40 * i + 30, 4.1f);
+  }
+  auto m = ctrl.GetSnapshot().monitor;
+  EXPECT_EQ(m.voltage.count, 70U);
+  EXPECT_EQ(m.voltage.over_samples, 140U);
+  EXPECT_EQ(m.voltage.over_ms, 70U * 29U);
+  auto e = ctrl.GetMonitorEvent(MonitorInput::VOLTAGE, 70);
+  EXPECT_EQ(e.session, origin);
+  EXPECT_EQ(e.number, 70U);
+  EXPECT_EQ(e.start_ms, 2761U);
+  EXPECT_EQ(e.duration_ms, 29U);
+  EXPECT_EQ(e.peak, 4.3f);
+  point(2800, 4.4f);
+  point(3700, 4.5f);
+  point(3717, 4.6f);
+  m = ctrl.GetSnapshot().monitor;
+  EXPECT_TRUE(m.voltage.above);
+  EXPECT_EQ(m.voltage.active.duration_ms, 17U);
+  EXPECT_EQ(m.voltage.active.peak, 4.6f);
+  EXPECT_EQ(m.voltage.count, 71U);
 }
 
 }  // namespace
@@ -720,6 +774,7 @@ void TestMonitor()
 int main()
 {
   RUN_TEST(TestMonitor);
+  RUN_TEST(TestMonitorHistoryWrap);
   RUN_TEST(TestCancelVersusBegin);
   RUN_TEST(TestOverlappingFaultsAndRelease);
   RUN_TEST(TestCommandTimeoutOwnership);

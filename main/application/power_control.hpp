@@ -130,6 +130,7 @@ class PowerControl
 
   /// @brief 无锁读取最新权威状态快照 / Lock-free read of authoritative PowerSnapshot.
   PowerSnapshot GetSnapshot() const noexcept;
+  MonitorEvent GetMonitorEvent(MonitorInput input, uint32_t number) const noexcept;
 
   /// @brief 读取当前开通代次 / Read current atomic enable_epoch.
   uint32_t GetEnableEpoch() const noexcept
@@ -221,6 +222,12 @@ class PowerControl
   MeterSample latest_sample_{};
   EnergyStats latest_energy_{};
   MonitorSession monitor_{};
+  LatestSnapshot<MonitorEvent> history_[3][MONITOR_HISTORY_SIZE]{};
+  uint32_t monitor_tick_ = 0;
+  bool monitor_valid_ = false;
+  void AdvanceMonitor(uint32_t time_ms, bool valid);
+  void CloseEvent(MonitorInput input, MonitorChannel& channel);
+  void Observe(MonitorInput input, MonitorChannel& channel, float value, float limit);
   bool has_valid_sample_ = false;
   uint32_t last_valid_sample_ms_ = 0U;
   bool sensor_online_ = false;

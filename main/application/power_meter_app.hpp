@@ -91,6 +91,10 @@ class PowerMeterApp final : public IAppFacade
   // --- IAppFacade implementation ---
   uint32_t NowMs() const override;
   PowerSnapshot GetPowerSnapshot() const override;
+  MonitorEvent GetMonitorEvent(MonitorInput input, uint32_t number) const override
+  {
+    return power_control_.GetMonitorEvent(input, number);
+  }
   void GetWaveformSnapshot(WaveformSnapshot& out) const override;
   SettingsData GetSettings() const override;
   NetStatus GetNetStatus() const override;

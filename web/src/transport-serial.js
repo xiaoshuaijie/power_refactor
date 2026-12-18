@@ -174,6 +174,7 @@ export class SerialTransport {
   async getCalibration() { return normalizeCalibration(await this.request('calibrate')) }
   async getDiagnostics() { return normalizeDiagnostics(await this.request('diagnostics')) }
   async updateSettings(patch) { return this.request('settings', settingsPatch(patch, true)) }
+  getMonitorHistory(body) { return this.request('monitor_history',body) }
   setMonitor(body) { return this.request('monitor', body) }
   async updateCalibration(cal) { return this.request('calibrate', calibrationPatch(cal)) }
   setOutput(enabled) { return this.request('output', {enabled}) }

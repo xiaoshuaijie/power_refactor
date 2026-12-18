@@ -38,10 +38,18 @@ function validSettings(s) {
     ['ap', 'sta', 'off'].includes(s.wifi_mode)
 }
 
-function newMonitor(limits = {}) {
-  const channel = key => ({limit:limits[key] ?? null, peak:0, count:0, above:false})
-  return {running:limits.action === 'start', samples:0, power:channel('power'),
+function newMonitor(limits = {}, session = 0) {
+  const channel = key => ({limit:limits[key] ?? null, peak:0, count:0, above:false, over_ms:0, over_samples:0, events:[]})
+  return {running:limits.action === 'start', session, samples:0, power:channel('power'),
     voltage:channel('voltage'), current:channel('current')}
+}
+
+function finishEvent(channel) {
+  if (!channel.above) return
+  channel.events.push(channel.active)
+  if (channel.events.length > 64) channel.events.shift()
+  delete channel.active
+  channel.above = false
 }
 
 export class DemoTransport {
@@ -133,7 +141,19 @@ export class DemoTransport {
       m.samples++
       for (const [channel,value] of [[m.power,Math.abs(p)], [m.voltage,v], [m.current,Math.abs(i)]]) {
         const over = channel.limit != null && value > channel.limit
-        if (over && !channel.above) channel.count++
+        if (channel.above) {
+          channel.over_ms += dt
+          channel.active[1] += dt
+          if (!over) finishEvent(channel)
+        }
+        if (over) {
+          if (!channel.above) {
+            channel.count++
+            channel.active = [d.ts_ms-m.session,0,value]
+          }
+          channel.over_samples++
+          channel.active[2] = Math.max(channel.active[2],value)
+        }
         channel.above = over
         channel.peak = Math.max(channel.peak,value)
       }
@@ -229,9 +249,22 @@ export class DemoTransport {
     this.sample(0)
     return ok()
   }
+  async getMonitorHistory({channel,session,since=0}) {
+    const m = this.device.monitor
+    const c = m[channel]
+    if (session !== m.session || !c?.events) reject('INVALID_ARG')
+    const total = c.count - Number(c.above)
+    return {session,total,events:c.events.slice(Math.max(0,c.events.length+since-total))}
+  }
   async setMonitor(body) {
-    if (body.action === 'stop') this.device.monitor.running = false
-    else this.device.monitor = newMonitor(body)
+    const m = this.device.monitor
+    if (body.action === 'stop') {
+      m.running = false
+      for (const c of [m.power,m.voltage,m.current]) finishEvent(c)
+    } else {
+      if (m.running || !['start','reset'].includes(body.action)) reject('INVALID_ARG')
+      this.device.monitor = newMonitor(body,this.device.ts_ms)
+    }
     this.sample(0)
     return ok()
   }

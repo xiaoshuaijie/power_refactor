@@ -149,8 +149,8 @@ void Writer::Append(const char* format, ...) noexcept
 
 void Writer::AppendMonitor(const MonitorSession& m) noexcept
 {
-  Append(",\"monitor\":{\"running\":%s,\"samples\":%u", Bool(m.running),
-         static_cast<unsigned>(m.samples));
+  Append(",\"monitor\":{\"running\":%s,\"samples\":%u,\"session\":%u", Bool(m.running),
+         static_cast<unsigned>(m.samples), static_cast<unsigned>(m.session));
   const auto channel = [&](const char* name, float limit, const MonitorChannel& c)
   {
     Append(",\"%s\":{\"limit\":", name);
@@ -158,8 +158,14 @@ void Writer::AppendMonitor(const MonitorSession& m) noexcept
       Append("null");
     else
       Append("%.9g", static_cast<double>(limit));
-    Append(",\"peak\":%.9g,\"count\":%u,\"above\":%s}", static_cast<double>(c.peak),
-           static_cast<unsigned>(c.count), Bool(c.above));
+    Append(",\"peak\":%.9g,\"count\":%u,\"above\":%s,\"over_samples\":%u,\"over_ms\":%u",
+           static_cast<double>(c.peak), static_cast<unsigned>(c.count), Bool(c.above),
+           static_cast<unsigned>(c.over_samples), static_cast<unsigned>(c.over_ms));
+    if (c.above)
+      Append(",\"active\":[%u,%u,%.9g]", static_cast<unsigned>(c.active.start_ms),
+             static_cast<unsigned>(c.active.duration_ms),
+             static_cast<double>(c.active.peak));
+    Append("}");
   };
   channel("power", m.limits.power, m.power);
   channel("voltage", m.limits.voltage, m.voltage);
@@ -339,6 +345,50 @@ size_t FormatResultJson(uint32_t request_id, CommandResult res, const PowerSnaps
 }
 
 }  // namespace
+
+// Body and output may alias (HTTP scratch buffer). Parse before writing.
+size_t FormatMonitorHistory(const IAppFacade& facade, const char* line, size_t len,
+                            uint32_t id, char* out, size_t cap) noexcept
+{
+  char name[12]{};
+  uint32_t since = 0, session = 0;
+  MonitorInput input{};
+  if (!json::ExtractString(line, len, "channel", name, sizeof(name)) ||
+      !json::ExtractUint32(line, len, "session", session) ||
+      (json::HasField(line, len, "since") &&
+       !json::ExtractUint32(line, len, "since", since)))
+    return 0;
+  if (std::strcmp(name, "power") == 0)
+    input = MonitorInput::POWER;
+  else if (std::strcmp(name, "voltage") == 0)
+    input = MonitorInput::VOLTAGE;
+  else if (std::strcmp(name, "current") == 0)
+    input = MonitorInput::CURRENT;
+  else
+    return 0;
+
+  const auto m = facade.GetPowerSnapshot().monitor;
+  if (m.session != session) return 0;
+  const auto& c = m.Channel(input);
+  const uint32_t total = c.count - (c.above ? 1U : 0U);
+  if (since > total) return 0;
+  if (total - since > MONITOR_HISTORY_SIZE) since = total - MONITOR_HISTORY_SIZE;
+  json::Writer w(out, cap);
+  w.Append(
+      "{\"v\":1,\"request_id\":%u,\"ok\":true,\"session\":%u,\"total\":%u,\"events\":[",
+      static_cast<unsigned>(id), static_cast<unsigned>(session),
+      static_cast<unsigned>(total));
+  for (uint32_t i = since; i < total; ++i)
+  {
+    const MonitorEvent e = facade.GetMonitorEvent(input, i + 1);
+    // The writer can wrap the ring while we're serializing. Never mix sessions or slots.
+    if (e.session != session || e.number != i + 1) return 0;
+    w.Append("%s[%u,%u,%.9g]", i == since ? "" : ",", static_cast<unsigned>(e.start_ms),
+             static_cast<unsigned>(e.duration_ms), static_cast<double>(e.peak));
+  }
+  w.Append("]}\n");
+  return w.Size();
+}
 
 bool ParseMonitor(const char* body, size_t len, ControlCommand& cmd) noexcept
 {
@@ -726,6 +776,11 @@ ParsedCommand UsbConsoleProcessor::ParseJsonLine(const char* line, size_t len) n
   if (EqualsIgnoreCase(op, "reset_energy"))
   {
     cmd.kind = ParsedCmdKind::RESET_ENERGY;
+    return cmd;
+  }
+  if (EqualsIgnoreCase(op, "monitor_history"))
+  {
+    cmd.kind = ParsedCmdKind::MONITOR_HISTORY;
     return cmd;
   }
   if (EqualsIgnoreCase(op, "monitor"))
@@ -1389,7 +1444,7 @@ size_t UsbConsoleProcessor::ProcessLine(const char* line, size_t len, IAppFacade
             out_buf, out_cap,
             "{\"v\":%u,\"request_id\":%u,\"ok\":true,\"cmds\":[\"help\",\"status\","
             "\"output\",\"clear_fault\",\"calibrate\",\"settings\",\"reset_energy\","
-            "\"monitor\","
+            "\"monitor\",\"monitor_history\","
             "\"stream\",\"bench\",\"diagnostics\",\"display\",\"wifi\",\"pair\"]}\n",
             static_cast<unsigned>(APP_PROTOCOL_VERSION),
             static_cast<unsigned>(parsed.request_id));
@@ -1502,6 +1557,15 @@ size_t UsbConsoleProcessor::ProcessLine(const char* line, size_t len, IAppFacade
       return SafeSnprintfLen(n, out_cap);
     }
 
+    case ParsedCmdKind::MONITOR_HISTORY:
+    {
+      const auto n =
+          FormatMonitorHistory(facade, line, len, parsed.request_id, out_buf, out_cap);
+      if (n) return n;
+      return FormatResultJson(parsed.request_id, CommandResult::REJECTED_INVALID_ARG,
+                              facade.GetPowerSnapshot(), "invalid or expired history",
+                              out_buf, out_cap);
+    }
     case ParsedCmdKind::MONITOR:
     {
       ControlCommand cmd{};

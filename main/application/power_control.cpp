@@ -250,21 +250,79 @@ void PowerControl::HandlePendingEmergencyOff(uint32_t now_ms)
   }
 }
 
+MonitorEvent PowerControl::GetMonitorEvent(MonitorInput input,
+                                           uint32_t number) const noexcept
+{
+  return history_[static_cast<size_t>(input)][number % MONITOR_HISTORY_SIZE].Get();
+}
+
+void PowerControl::CloseEvent(MonitorInput input, MonitorChannel& channel)
+{
+  if (!channel.above) return;
+  history_[static_cast<size_t>(input)][channel.count % MONITOR_HISTORY_SIZE].Store(
+      channel.active);
+  channel.above = false;
+}
+
+// Hold the previous reading until the next sample or stop. Exclude missing
+// intervals without manufacturing another edge when a reading resumes.
+void PowerControl::AdvanceMonitor(uint32_t time_ms, bool valid)
+{
+  const uint32_t dt = time_ms - monitor_tick_;
+  if (static_cast<int32_t>(dt) >= 0)
+  {
+    if (monitor_valid_ && dt <= protection_.sensor_stale_timeout_ms)
+    {
+      monitor_.power.Advance(dt);
+      monitor_.voltage.Advance(dt);
+      monitor_.current.Advance(dt);
+    }
+    monitor_tick_ = time_ms;
+  }
+  monitor_valid_ = valid;
+}
+
+void PowerControl::Observe(MonitorInput input, MonitorChannel& c, float value,
+                           float limit)
+{
+  if (value > c.peak) c.peak = value;
+  if (limit < 0.f || value <= limit)
+  {
+    CloseEvent(input, c);
+    return;
+  }
+  ++c.over_samples;
+  if (!c.above)
+  {
+    c.active = {monitor_.session, ++c.count, monitor_tick_ - monitor_.session, 0U, value};
+    c.above = true;
+  }
+  if (value > c.active.peak) c.active.peak = value;
+}
+
 void PowerControl::ProcessSample(const SamplePacket& pkt, uint32_t now_ms)
 {
   latest_sample_ = pkt.sample;
   latest_energy_ = pkt.energy;
 
-  if (pkt.sample.valid)
+  if (monitor_.running)
   {
-    if (monitor_.running)
+    AdvanceMonitor(pkt.sample.timestamp_ms, pkt.sample.valid);
+    if (pkt.sample.valid)
     {
       ++monitor_.samples;
       const auto& limits = monitor_.limits;
-      monitor_.power.Observe(std::fabs(pkt.sample.power_w), limits.power);
-      monitor_.voltage.Observe(pkt.sample.bus_voltage_v, limits.voltage);
-      monitor_.current.Observe(std::fabs(pkt.sample.current_a), limits.current);
+      Observe(MonitorInput::POWER, monitor_.power, std::fabs(pkt.sample.power_w),
+              limits.power);
+      Observe(MonitorInput::VOLTAGE, monitor_.voltage, pkt.sample.bus_voltage_v,
+              limits.voltage);
+      Observe(MonitorInput::CURRENT, monitor_.current, std::fabs(pkt.sample.current_a),
+              limits.current);
     }
+  }
+
+  if (pkt.sample.valid)
+  {
     has_valid_sample_ = true;
     sensor_online_ = true;
     last_valid_sample_ms_ = pkt.sample.timestamp_ms;
@@ -769,11 +827,20 @@ CommandResult PowerControl::ExecuteCommand(const ControlCommand& cmd,
       if (monitor_.running) return CommandResult::REJECTED_NOT_READY;
       monitor_ = {};
       monitor_.limits = cmd.limits;
+      monitor_.session = monitor_tick_ = now_ms;
+      monitor_valid_ = false;
       monitor_.running = true;
       return CommandResult::OK;
 
     case CommandType::MONITOR_STOP:
-      monitor_.running = false;
+      if (monitor_.running)
+      {
+        AdvanceMonitor(now_ms, false);
+        CloseEvent(MonitorInput::POWER, monitor_.power);
+        CloseEvent(MonitorInput::VOLTAGE, monitor_.voltage);
+        CloseEvent(MonitorInput::CURRENT, monitor_.current);
+        monitor_.running = false;
+      }
       return CommandResult::OK;
 
     case CommandType::MONITOR_RESET:

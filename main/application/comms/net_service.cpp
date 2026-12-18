@@ -753,6 +753,7 @@ bool NetService::StartHttpServer()
       {"/api/v1/energy/reset", HTTP_POST, HandleHttpPostEnergyReset, this},
       {"/api/v1/settings", HTTP_GET, HandleHttpGetSettings, this},
       {"/api/v1/settings", HTTP_PUT, HandleHttpPutSettings, this},
+      {"/api/v1/monitor/history", HTTP_POST, HandleHttpMonitorHistory, this},
       {"/api/v1/monitor", HTTP_POST, HandleHttpPostMonitor, this},
       {"/api/v1/calibrate", HTTP_POST, HandleHttpPostCalibrate, this},
       {"/*", HTTP_OPTIONS, HandleHttpOptions, this},
@@ -1682,6 +1683,22 @@ esp_err_t NetService::HandleHttpConfig(httpd_req_t* req, bool wifi_only)
     (void)self->RequestWifiEnable(request.enable, request.mode, 150U);
   }
   return sent;
+}
+
+esp_err_t NetService::HandleHttpMonitorHistory(httpd_req_t* req)
+{
+  auto* self = static_cast<NetService*>(req->user_ctx);
+  if (!self) return ESP_FAIL;
+  auto& body = self->http_json_scratch_;
+  size_t len = 0;
+  if (!ReadHttpBody(req, body, kMaxHttpBodyBytes + 1U, len) ||
+      !json::HasValidObjectBraces(body, len))
+    return SendCommandResult(req, 0, CommandResult::REJECTED_INVALID_ARG);
+  uint32_t id = 0;
+  (void)json::ExtractUint32(body, len, "request_id", id);
+  const auto n = FormatMonitorHistory(self->facade_, body, len, id, body, sizeof(body));
+  if (!n) return SendCommandResult(req, id, CommandResult::REJECTED_INVALID_ARG);
+  return self->SendFormattedJson(req, n);
 }
 
 esp_err_t NetService::HandleHttpPostMonitor(httpd_req_t* req)

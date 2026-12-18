@@ -36,6 +36,11 @@ class MockFacade : public IAppFacade
 
   uint32_t NowMs() const override { return now_ms; }
   PowerSnapshot GetPowerSnapshot() const override { return snap; }
+  MonitorEvent GetMonitorEvent(MonitorInput, uint32_t n) const override
+  {
+    return {snap.monitor.session, n, UINT32_MAX, UINT32_MAX,
+            std::numeric_limits<float>::max()};
+  }
   void GetWaveformSnapshot(WaveformSnapshot& out) const override { out = wf; }
   SettingsData GetSettings() const override { return settings; }
   NetStatus GetNetStatus() const override { return net; }
@@ -344,10 +349,13 @@ void TestStatusJson()
       "\"remote_rssi\":-65,\"remote_session_id\":444,\"pairing_active\":true,"
       "\"channel\":1,\"mac\":\"00:00:00:00:00:00\",\"ssid\":\"a\\\"b\\\\c\","
       "\"rssi\":0,\"sta_clients\":0,\"ap_running\":false,\"http_running\":false,"
-      "\"espnow_ready\":false,\"monitor\":{\"running\":false,\"samples\":0,"
-      "\"power\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false},"
-      "\"voltage\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false},"
-      "\"current\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false}},"
+      "\"espnow_ready\":false,\"monitor\":{\"running\":false,\"samples\":0,\"session\":0,"
+      "\"power\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false,\"over_samples\":"
+      "0,\"over_ms\":0},"
+      "\"voltage\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false,\"over_"
+      "samples\":0,\"over_ms\":0},"
+      "\"current\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false,\"over_"
+      "samples\":0,\"over_ms\":0}},"
       "\"sensor\":\"INA228\",\"sensor_online\":true,"
       "\"shunt_v\":0.001234,\"on_duration_ms\":84,\"active_runtime_ms\":111,"
       "\"poll_hz\":50.0,\"valid_samples\":33,\"rotation\":90}\n";
@@ -360,6 +368,30 @@ void TestStatusJson()
   EXPECT_TRUE(UsbConsoleProcessor::FormatStatusJson(snap, net, 7U, out, sizeof(out)) >
               0U);
   EXPECT_TRUE(std::strstr(out, "\"ts_ms\":1000,") != nullptr);
+}
+
+void TestMonitorHistory()
+{
+  MockFacade f;
+  f.snap.monitor.session = 7;
+  f.snap.monitor.voltage.count = 101;
+  f.snap.monitor.voltage.above = true;
+  char buf[UsbConsoleProcessor::kMaxResponseBytes]{};
+  UsbConsoleProcessor proc;
+  const char cmd[] =
+      R"({"cmd":"monitor_history","channel":"voltage","session":7,"request_id":2})";
+  auto n = proc.ProcessLine(cmd, sizeof(cmd) - 1, f, buf, sizeof(buf));
+  EXPECT_TRUE(n > 0 && n < sizeof(buf));
+  EXPECT_TRUE(std::strstr(buf, R"("total":100)") != nullptr);
+  unsigned tuples = 0;
+  for (size_t i = 0; i < n; ++i)
+    if (buf[i] == '[') ++tuples;
+  EXPECT_EQ(tuples, MONITOR_HISTORY_SIZE + 1);
+  const char stale[] = R"({"channel":"voltage","session":6})";
+  EXPECT_EQ(FormatMonitorHistory(f, stale, sizeof(stale) - 1, 0, buf, sizeof(buf)), 0U);
+  std::strcpy(buf, R"({"channel":"voltage","session":7,"since":100})");
+  EXPECT_TRUE(FormatMonitorHistory(f, buf, std::strlen(buf), 0, buf, sizeof(buf)) > 0);
+  EXPECT_TRUE(std::strstr(buf, R"("events":[])") != nullptr);
 }
 
 void TestStatusJsonLimits()
@@ -635,6 +667,7 @@ int main()
   RUN_TEST(TestJsonLineParsingAndUnifiedSemantics);
   RUN_TEST(TestStreamAt20Ms);
   RUN_TEST(TestStatusJson);
+  RUN_TEST(TestMonitorHistory);
   RUN_TEST(TestStatusJsonLimits);
   RUN_TEST(TestConfigAndDisplay);
   RUN_TEST(TestProcessLineExecutionAndRateLimiter);

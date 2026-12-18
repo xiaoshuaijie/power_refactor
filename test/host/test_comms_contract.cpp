@@ -26,6 +26,7 @@ class Facade final : public IAppFacade
   CommandResult pair_result = CommandResult::OK;
   uint32_t NowMs() const override { return 1234; }
   PowerSnapshot GetPowerSnapshot() const override { return {}; }
+  MonitorEvent GetMonitorEvent(MonitorInput, uint32_t) const override { return {}; }
   void GetWaveformSnapshot(WaveformSnapshot&) const override {}
   SettingsData GetSettings() const override { return settings; }
   NetStatus GetNetStatus() const override { return net; }
@@ -139,7 +140,7 @@ void CheckFields(const char* out, const char* section,
 }
 
 template <typename Format>
-void CheckLimits(Format format, char (&out)[2048])
+void CheckLimits(Format format, char (&out)[3072])
 {
   const size_t n = format(out, sizeof(out));
   EXPECT_TRUE(n > 0 && n < sizeof(out));
@@ -157,7 +158,7 @@ void CheckLimits(Format format, char (&out)[2048])
 
 void TestHttpContracts()
 {
-  char out[2048] = {};
+  char out[3072] = {};
   PowerSnapshot snap{};
   snap.sample.source = SensorType::INA226;
   snap.sample.shunt_voltage_v = 0.012345f;
@@ -258,7 +259,7 @@ void TestDiagnostics()
 {
   DisplayStats d{true, 2, 3, 25.5f, 40, 81, 1,  -2,
                  32,   5, 6, 7,     8,  9,  10, {11, 12, 13, 14}};
-  char out[2048] = {};
+  char out[3072] = {};
   for (bool usb : {true, false})
   {
     CheckLimits(

@@ -639,8 +639,8 @@ progress::-webkit-progress-value { background: linear-gradient(90deg, var(--acce
 .monitor-grid input { min-width: 0; width: 100%; }
 .monitor-grid span, .monitor-grid label { color: var(--text-2); font-size: 12px; }
 .monitor-grid b { font-size: 18px; color: var(--accent-text); overflow-wrap: anywhere; }
-.monitor-grid output { grid-column: 1 / -1; font-size: 13px; }
-.monitor-grid .above output { color: var(--amber); font-weight: 600; }
+.monitor-grid output { font-size: 13px; }
+.monitor-grid .above output { color: var(--amber); }
 #monitor .card-note { margin-top: 12px; }
 #monitor .card-actions { margin-top: 8px; }
 #measure .trigger-bar { padding-inline: 0; }
