@@ -134,14 +134,19 @@ export function parseCatalog(raw) {
   return { format: catalog.format, version: catalog.version, generatedAt: catalog.generatedAt, boards };
 }
 
-export async function inspect(loader, pack) {
+export async function checkDevice(loader) {
   check(loader.chip.CHIP_NAME === 'ESP32-C3' && loader.IS_STUB, '需要 ESP32-C3 和正常下载模式');
   const info = await loader.getSecurityInfo();
   check(info.chipId === 5 && !info.parsedFlags.SECURE_BOOT_EN &&
     !info.parsedFlags.SECURE_DOWNLOAD_ENABLE && info.flashCryptCnt === 0,
     '仅支持未启用安全启动、加密或受限下载的开发设备');
   const size = await loader.detectFlashSize();
-  check(size === pack.flashMB + 'MB', 'Flash 容量不匹配或未知，检测结果 ' + (size || '未知'));
+  check(size === '4MB', 'Flash 容量不匹配或未知，检测结果 ' + (size || '未知'));
+}
+
+export async function inspect(loader, pack) {
+  await checkDevice(loader);
+  check(pack.flashMB === 4, '固件 Flash 容量不匹配');
   const [boot, table, app] = pack.files;
   const sum = await loader.flashMd5sum(table.address, table.data.length);
   if (sum === md5(table.data)) {
@@ -150,10 +155,7 @@ export async function inspect(loader, pack) {
     }
     return { files: pack.files, label: '引导程序不同，安装全部三段' };
   }
-  if (sum === md5(new Uint8Array(table.data.length).fill(255))) {
-    return { files: pack.files, label: '空白分区表，安装全部三段' };
-  }
-  throw new Error('现有分区不兼容。请先备份并核对分区，已停止写入');
+  throw new Error('分区表不匹配，无法正常升级。请先备份并核对分区，再选择首次安装');
 }
 
 export function writePlan(loader, plan, progress) {

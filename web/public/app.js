@@ -2977,21 +2977,21 @@ var listeners = /* @__PURE__ */ new Set();
 var state = { ...defaults };
 function normalizeHex(value) {
   if (typeof value !== "string") return null;
-  const hex = value.trim().replace(/^#/, "").toLowerCase();
-  if (!/^(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/.test(hex)) return null;
-  return "#" + (hex.length <= 4 ? [...hex].map((c) => c + c).join("") : hex);
+  const hex2 = value.trim().replace(/^#/, "").toLowerCase();
+  if (!/^(?:[\da-f]{3,4}|[\da-f]{6}|[\da-f]{8})$/.test(hex2)) return null;
+  return "#" + (hex2.length <= 4 ? [...hex2].map((c) => c + c).join("") : hex2);
 }
 function palette(accent, light) {
   const [r, g, b, a = 255] = accent.slice(1).match(/../g).map((s) => parseInt(s, 16));
   const base = light ? [242, 243, 246] : [32, 30, 48];
   const rgb = [r, g, b].map((v, i) => Math.round(base[i] + (v - base[i]) * a / 255));
-  const hex = (channels2) => "#" + channels2.map((n) => n.toString(16).padStart(2, "0")).join("");
-  const mix = (target, weight) => hex(rgb.map((v) => Math.round(v + (target - v) * weight)));
+  const hex2 = (channels2) => "#" + channels2.map((n) => n.toString(16).padStart(2, "0")).join("");
+  const mix = (target, weight) => hex2(rgb.map((v) => Math.round(v + (target - v) * weight)));
   const alpha = (value) => `rgba(${rgb.join(", ")}, ${value})`;
   const linear = rgb.map((n) => n / 255).map((c) => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   const luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2];
   return {
-    "--accent": hex(rgb),
+    "--accent": hex2(rgb),
     "--accent-rgb": rgb.join(", "),
     "--accent-dim": alpha(0.08),
     "--accent-soft": alpha(0.16),
@@ -3551,6 +3551,14 @@ var JsonLineRpcClient = class {
 // src/transport-serial.js
 var encoder2 = new TextEncoder();
 var offline = () => new Error("\u4E32\u53E3\u5DF2\u65AD\u5F00");
+async function resetUsb(port) {
+  try {
+    await port.setSignals({ dataTerminalReady: false, requestToSend: true });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } finally {
+    await port.setSignals({ dataTerminalReady: false, requestToSend: false });
+  }
+}
 function commandLog(line) {
   if (!line.includes('_pass"')) return line;
   const command = JSON.parse(line);
@@ -3670,17 +3678,17 @@ var SerialTransport = class {
     }
     s.writing = false;
   }
-  disconnect(stopStream = true) {
+  disconnect(stopStream = true, reset = false) {
     if (this.closing) return this.closing;
     const s = this.session;
     if (!s) return Promise.resolve();
     this.session = null;
-    this.closing = this.release(s, stopStream).finally(() => {
+    this.closing = this.release(s, stopStream, reset).finally(() => {
       this.closing = null;
     });
     return this.closing;
   }
-  async release(s, stopStream) {
+  async release(s, stopStream, reset) {
     if (!s.opening) return;
     try {
       await s.opening;
@@ -3703,7 +3711,11 @@ var SerialTransport = class {
     await Promise.allSettled([s.reader?.cancel(), s.writing ? s.writer.abort?.() : void 0, s.reading]);
     s.reader?.releaseLock();
     s.writer?.releaseLock();
-    await s.port.close();
+    try {
+      if (reset) await resetUsb(s.port);
+    } finally {
+      await s.port.close();
+    }
   }
   publish(raw, s) {
     const status = normalizeTelemetry(raw, "usb", s.tracker);
@@ -13547,7 +13559,7 @@ function parseCatalog(raw) {
   });
   return { format: catalog.format, version: catalog.version, generatedAt: catalog.generatedAt, boards };
 }
-async function inspect(loader, pack) {
+async function checkDevice(loader) {
   check(loader.chip.CHIP_NAME === "ESP32-C3" && loader.IS_STUB, "\u9700\u8981 ESP32-C3 \u548C\u6B63\u5E38\u4E0B\u8F7D\u6A21\u5F0F");
   const info = await loader.getSecurityInfo();
   check(
@@ -13555,7 +13567,11 @@ async function inspect(loader, pack) {
     "\u4EC5\u652F\u6301\u672A\u542F\u7528\u5B89\u5168\u542F\u52A8\u3001\u52A0\u5BC6\u6216\u53D7\u9650\u4E0B\u8F7D\u7684\u5F00\u53D1\u8BBE\u5907"
   );
   const size = await loader.detectFlashSize();
-  check(size === pack.flashMB + "MB", "Flash \u5BB9\u91CF\u4E0D\u5339\u914D\u6216\u672A\u77E5\uFF0C\u68C0\u6D4B\u7ED3\u679C " + (size || "\u672A\u77E5"));
+  check(size === "4MB", "Flash \u5BB9\u91CF\u4E0D\u5339\u914D\u6216\u672A\u77E5\uFF0C\u68C0\u6D4B\u7ED3\u679C " + (size || "\u672A\u77E5"));
+}
+async function inspect(loader, pack) {
+  await checkDevice(loader);
+  check(pack.flashMB === 4, "\u56FA\u4EF6 Flash \u5BB9\u91CF\u4E0D\u5339\u914D");
   const [boot, table, app] = pack.files;
   const sum = await loader.flashMd5sum(table.address, table.data.length);
   if (sum === (0, import_js_md5.default)(table.data)) {
@@ -13564,10 +13580,7 @@ async function inspect(loader, pack) {
     }
     return { files: pack.files, label: "\u5F15\u5BFC\u7A0B\u5E8F\u4E0D\u540C\uFF0C\u5B89\u88C5\u5168\u90E8\u4E09\u6BB5" };
   }
-  if (sum === (0, import_js_md5.default)(new Uint8Array(table.data.length).fill(255))) {
-    return { files: pack.files, label: "\u7A7A\u767D\u5206\u533A\u8868\uFF0C\u5B89\u88C5\u5168\u90E8\u4E09\u6BB5" };
-  }
-  throw new Error("\u73B0\u6709\u5206\u533A\u4E0D\u517C\u5BB9\u3002\u8BF7\u5148\u5907\u4EFD\u5E76\u6838\u5BF9\u5206\u533A\uFF0C\u5DF2\u505C\u6B62\u5199\u5165");
+  throw new Error("\u5206\u533A\u8868\u4E0D\u5339\u914D\uFF0C\u65E0\u6CD5\u6B63\u5E38\u5347\u7EA7\u3002\u8BF7\u5148\u5907\u4EFD\u5E76\u6838\u5BF9\u5206\u533A\uFF0C\u518D\u9009\u62E9\u9996\u6B21\u5B89\u88C5");
 }
 function writePlan(loader, plan, progress) {
   return loader.writeFlash({
@@ -13584,20 +13597,102 @@ function writePlan(loader, plan, progress) {
   });
 }
 
+// src/flash-device.js
+var import_js_md52 = __toESM(require_md5(), 1);
+var flashBytes = 4 * 1024 * 1024;
+var tableBytes = 3072;
+var erased = (bytes) => bytes.every((b) => b === 255);
+var sameBytes = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+function decodeTable(bytes) {
+  const entries = [];
+  const invalid = (reason) => ({ entries, state: "invalid", reason });
+  if (bytes.length !== tableBytes) return invalid("\u5206\u533A\u8868\u957F\u5EA6\u9519\u8BEF");
+  if (erased(bytes)) return { entries, state: "blank", reason: "\u5206\u533A\u8868\u533A\u57DF\u4E3A\u7A7A\u767D" };
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+  const decoder = new TextDecoder();
+  for (let p = 0; p < bytes.length; p += 32) {
+    const magic = view.getUint16(p, true);
+    if (magic === 60395) {
+      const digest = import_js_md52.default.array(bytes.subarray(0, p));
+      if (!entries.length || !sameBytes(digest, bytes.subarray(p + 16, p + 32)) || !erased(bytes.subarray(p + 32))) return invalid("\u5206\u533A\u8868\u6821\u9A8C\u5931\u8D25");
+      return { entries, state: "valid", reason: "\u5206\u533A\u8868 MD5 \u901A\u8FC7" };
+    }
+    if (magic === 65535 && entries.length && erased(bytes.subarray(p))) {
+      return { entries, state: "unchecked", reason: "\u5206\u533A\u8868\u6CA1\u6709\u5185\u7F6E MD5" };
+    }
+    if (magic !== 20650) return invalid("\u65E0\u6CD5\u8BC6\u522B\u5206\u533A\u8868\u683C\u5F0F");
+    const name = decoder.decode(bytes.subarray(p + 12, p + 28)).split("\0")[0];
+    const address2 = view.getUint32(p + 4, true), size = view.getUint32(p + 8, true);
+    if (!name || !size || address2 + size > flashBytes || entries.some((e) => e.name === name || address2 < e.address + e.size && e.address < address2 + size)) {
+      return invalid("\u5206\u533A\u540D\u79F0\u6216\u8303\u56F4\u5F02\u5E38");
+    }
+    entries.push({ name, address: address2, size, type: bytes[p + 2], subtype: bytes[p + 3], flags: view.getUint32(p + 28, true) });
+  }
+  return invalid("\u5206\u533A\u8868\u7F3A\u5C11\u7ED3\u675F\u6807\u8BB0");
+}
+function compareTables(current2, target) {
+  const index = (table) => new Map(table?.entries.map((entry) => [entry.name, entry]));
+  const old = index(current2), next = index(target);
+  return [.../* @__PURE__ */ new Set([...old.keys(), ...next.keys()])].map((name) => {
+    const before = old.get(name), after = next.get(name);
+    const change = !current2 || !target ? "\u2014" : current2.state === "invalid" ? "\u672A\u77E5" : !before ? "\u65B0\u589E" : !after ? "\u79FB\u9664" : ["address", "size", "type", "subtype", "flags"].some((key) => before[key] !== after[key]) ? "\u53D8\u5316" : "\u76F8\u540C";
+    return { name, before, after, change };
+  });
+}
+async function readTable(loader) {
+  await checkDevice(loader);
+  const bytes = await loader.readFlash(offsets[1], tableBytes);
+  if (bytes.length !== tableBytes || await loader.flashMd5sum(offsets[1], tableBytes) !== (0, import_js_md52.default)(bytes)) {
+    throw new Error("\u5206\u533A\u8868\u8BFB\u56DE\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62\u64CD\u4F5C");
+  }
+  return bytes;
+}
+async function planFlashWrites(loader, pack, mode2 = "upgrade", actual) {
+  actual ??= await readTable(loader);
+  if (mode2 === "install") {
+    return { files: pack.files, erase: true, label: "\u64E6\u9664\u5168\u90E8 Flash\uFF0C\u518D\u5199\u5165\u4E09\u6BB5\u56FA\u4EF6" };
+  }
+  if (mode2 !== "upgrade" || !sameBytes(actual, pack.files[1].data)) {
+    throw new Error("\u5206\u533A\u8868\u4E0D\u5339\u914D\uFF0C\u65E0\u6CD5\u6B63\u5E38\u5347\u7EA7\u3002\u8BF7\u5148\u5907\u4EFD\uFF0C\u518D\u9009\u62E9\u9996\u6B21\u5B89\u88C5");
+  }
+  return inspect(loader, pack);
+}
+async function backupFlash(loader, report) {
+  await checkDevice(loader);
+  const bytes = new Uint8Array(flashBytes);
+  const chunk = 128 * 1024;
+  for (let start = 0; start < flashBytes; start += chunk) {
+    const block = await loader.readFlash(start, chunk, (_, count) => report(Math.floor(99 * (start + count) / flashBytes)));
+    if (block.length !== chunk) throw new Error("\u5907\u4EFD\u8BFB\u56DE\u957F\u5EA6\u5F02\u5E38\uFF0C\u672A\u751F\u6210\u6587\u4EF6");
+    bytes.set(block, start);
+  }
+  if (await loader.flashMd5sum(0, flashBytes) !== (0, import_js_md52.default)(bytes)) {
+    throw new Error("\u5B8C\u6574 Flash \u6821\u9A8C\u5931\u8D25\uFF0C\u672A\u751F\u6210\u6587\u4EF6");
+  }
+  report(100);
+  return bytes;
+}
+async function eraseFlash(loader) {
+  await checkDevice(loader);
+  await loader.eraseFlash();
+  if (await loader.flashMd5sum(0, flashBytes) !== (0, import_js_md52.default)(new Uint8Array(flashBytes).fill(255))) {
+    throw new Error("\u5168\u7247\u64E6\u9664\u6821\u9A8C\u5931\u8D25\uFF0C\u5DF2\u505C\u6B62\u64CD\u4F5C");
+  }
+}
+
 // src/flash-panel.js
 var names = ["Bootloader", "\u5206\u533A\u8868", "Factory"];
 var address = (file) => "0x" + file.address.toString(16).padStart(5, "0");
-async function planFlashWrites(loader, pack) {
-  const plan = await inspect(loader, pack);
-  const table = pack.files[1];
-  const actual = await loader.readFlash(table.address, table.data.length);
-  const blank = actual.every((b) => b === 255);
-  if (actual.length !== table.data.length || !(blank && plan.files.length === 3 || actual.every((b, i) => b === table.data[i]))) {
-    throw new Error("\u5206\u533A\u8868\u8BFB\u56DE\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u505C\u6B62\u5199\u5165");
-  }
-  return plan;
+var bootHelp = "\u957F\u6309 BOOT\uFF08\u529F\u7387\u8BA1\u5DE6\u952E / GPIO9\uFF09\uFF0C\u77ED\u6309\u5E76\u677E\u5F00 RESET\uFF0C\u518D\u677E\u5F00 BOOT\u3002\u6CA1\u6709 RESET \u65F6\uFF0C\u6309\u4F4F BOOT \u63A5\u5165 USB\uFF0C\u7AEF\u53E3\u51FA\u73B0\u540E\u677E\u5F00\u3002";
+var hex = (value) => "0x" + value.toString(16);
+function describe(entry) {
+  if (!entry) return "\u2014";
+  const type = ["app", "data"][entry.type] ?? hex(entry.type);
+  return `${hex(entry.address)} \xB7 ${entry.size / 1024} KiB
+${type} / ${hex(entry.subtype)} \xB7 \u6807\u5FD7 ${hex(entry.flags)}`;
 }
 async function flashSegments(loader, plan, report) {
+  if (plan.erase) await eraseFlash(loader);
   const total = plan.files.reduce((sum, f) => sum + f.data.length, 0);
   let done = 0;
   for (const file of plan.files) {
@@ -13607,18 +13702,50 @@ async function flashSegments(loader, plan, report) {
     done += file.data.length;
   }
 }
-function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
-  root.innerHTML = `<h2 class="card-heading"><span>${icon("usb")} ESP32-C3 \u5B89\u5168\u70E7\u5F55</span><span class="pill">4 MB</span></h2>
-    <div class="panel-stack">
+function mountFlashPanel(root, { claimSerial, releaseSerial, record, notify: notify2, confirm, dismiss, download: download2 }) {
+  root.innerHTML = `<section class="f-card panel-stack">
+      <h2 class="card-heading"><span>${icon("usb")} USB \u70E7\u5F55\u8FDE\u63A5</span><span class="pill" id="flash-link">\u672A\u8FDE\u63A5</span></h2>
+      <p class="card-note">\u5148\u5173\u65AD\u8F93\u51FA\u3001\u65AD\u5F00\u8D1F\u8F7D\u3002\u8FDE\u63A5\u4F1A\u6682\u505C\u76D1\u63A7\u5E76\u5C1D\u8BD5\u8FDB\u5165\u4E0B\u8F7D\u6A21\u5F0F\uFF0C\u65E0\u9700\u5148\u9009\u56FA\u4EF6\u3002</p>
+      <p class="confirm-bar" id="usb-help" hidden>\u4E32\u53E3\u4E0D\u53EF\u7528\u3002\u8BF7\u5728\u684C\u9762 Chrome / Edge \u4E2D\u901A\u8FC7 HTTPS \u6216 localhost \u6253\u5F00\u3002</p>
+      <div class="toolbar">
+        <button class="f-btn primary" id="detect">\u8FDE\u63A5\u70E7\u5F55\u4E32\u53E3</button>
+        <button class="f-btn" id="release">\u65AD\u5F00\u70E7\u5F55</button>
+        <button class="f-btn" id="flash-reset">\u590D\u4F4D\u8BBE\u5907</button>
+      </div>
+      <div id="boot-help" class="panel-stack">
+        <p class="card-note">\u901A\u5E38\u65E0\u9700\u6309\u952E\u3002\u81EA\u52A8\u8FDE\u63A5\u5931\u8D25\u6216\u8BBE\u5907\u4F11\u7720\u65F6\uFF0C${bootHelp}</p>
+        <label><input type="checkbox" id="manual-boot"> \u5DF2\u624B\u52A8\u8FDB\u5165\u4E0B\u8F7D\u6A21\u5F0F\uFF0C\u8FDE\u63A5\u65F6\u8DF3\u8FC7\u81EA\u52A8\u590D\u4F4D</label>
+      </div>
+      <p id="flash-state" role="status">\u4EC5\u652F\u6301 ESP32-C3 \xB7 4 MiB</p>
+      <div class="toolbar">
+        <button class="f-btn" id="read-table">\u8BFB\u53D6\u5206\u533A\u8868</button>
+        <button class="f-btn" id="backup">${icon("download")} \u5907\u4EFD\u5B8C\u6574 Flash</button>
+        <button class="f-btn danger" id="erase">\u624B\u52A8\u64E6\u9664\u5168\u7247</button>
+      </div>
+      <p class="subtle">\u5907\u4EFD\u53EF\u80FD\u542B Wi-Fi \u5BC6\u7801\u4E0E\u914D\u5BF9\u5BC6\u94A5\uFF0C\u8BF7\u59A5\u5584\u4FDD\u7BA1\u3002\u64E6\u9664\u4F1A\u6E05\u7A7A\u56FA\u4EF6\u548C\u6240\u6709\u6570\u636E\u3002</p>
+      <div id="backup-progress" hidden><span></span><progress max="100" value="0"></progress></div>
+      <h3 class="card-heading">\u5206\u533A\u5BF9\u6BD4 <span class="pill">0x8000</span></h3>
+      <p id="table-summary" class="card-note"></p>
+      <div class="partition-scroll" hidden>
+        <table aria-label="\u8BBE\u5907\u4E0E\u56FA\u4EF6\u5206\u533A\u5BF9\u6BD4">
+          <thead><tr><th>\u5206\u533A</th><th>\u8BBE\u5907\u73B0\u6709</th><th>\u65B0\u56FA\u4EF6</th><th>\u5DEE\u5F02</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <h3 class="card-heading">\u70E7\u5F55\u65E5\u5FD7 <span>
+        <button class="f-btn" id="export-flash">\u5BFC\u51FA\u65E5\u5FD7</button>
+        <button class="f-btn" id="clear-flash">\u6E05\u7A7A</button></span></h3>
+      <pre class="console-box" role="log" aria-label="\u70E7\u5F55\u65E5\u5FD7"></pre>
+    </section>
+    <section class="f-card panel-stack">
+      <h2 class="card-heading"><span>${icon("upload")} \u56FA\u4EF6\u4E0E\u5B89\u88C5</span><span class="pill" id="catalog-version">\u6B63\u5728\u8BFB\u53D6\u56FA\u4EF6\u76EE\u5F55\u2026</span></h2>
       <div class="toolbar flash-modes">
         <div class="seg" role="group" aria-label="\u56FA\u4EF6\u6765\u6E90">
           <button data-mode="online">\u5728\u7EBF\u5B98\u65B9\u56FA\u4EF6</button>
           <button data-mode="local">\u672C\u5730 .pmfw\uFF08DIY\uFF09</button>
         </div>
-        <span class="pill" id="catalog-version">\u6B63\u5728\u8BFB\u53D6\u56FA\u4EF6\u76EE\u5F55\u2026</span>
       </div>
       <p class="confirm-bar" id="catalog-notice" role="status" hidden></p>
-      <p class="confirm-bar" id="usb-help" hidden>\u4E32\u53E3\u4E0D\u53EF\u7528\u3002\u8BF7\u5728\u684C\u9762 Chrome / Edge \u4E2D\u901A\u8FC7 HTTPS \u6216 localhost \u6253\u5F00\u3002\u52A8\u753B\u5DE5\u5177\u4ECD\u53EF\u4F7F\u7528\u3002</p>
       <div class="board-grid" role="group" aria-label="\u5B98\u65B9\u56FA\u4EF6\u677F\u578B" hidden></div>
       <div class="panel-stack" id="online-firmware" hidden>
         <p id="boot-note"></p>
@@ -13636,26 +13763,29 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
         <button class="f-btn drop-area">${icon("upload")} \u9009\u62E9\u6216\u62D6\u5165 .pmfw \u56FA\u4EF6\u5305</button>
       </div>
       <strong id="pack-name"></strong><code id="digest" hidden></code>
+      <h3 class="card-heading">\u5199\u5165\u65B9\u5F0F</h3>
+      <div class="seg flash-method" role="group" aria-label="\u5199\u5165\u65B9\u5F0F">
+        <button data-method="upgrade">\u6B63\u5E38\u5347\u7EA7 \xB7 \u4FDD\u7559\u8BBE\u7F6E</button>
+        <button data-method="install">\u9996\u6B21\u5B89\u88C5 \xB7 \u5168\u7247\u64E6\u9664</button>
+      </div>
+      <p id="plan-note" class="card-note"></p>
       <div class="partition-list"></div>
-      <p class="card-note">\u5206\u533A\u5E03\u5C40\u5339\u914D\u65F6\u4FDD\u7559 NVS\uFF080x9000\uFF09\u4E2D\u7684\u8BBE\u7F6E\u4E0E\u914D\u5BF9\u4FE1\u606F\u3002\u5206\u533A\u4E0D\u517C\u5BB9\u65F6\u505C\u6B62\u5199\u5165\u3002</p>
-      <div class="toolbar"><button class="f-btn primary" id="detect">\u8FDE\u63A5\u5E76\u68C0\u6D4B\u82AF\u7247</button>
-        <button class="f-btn" id="release">\u65AD\u5F00\u5237\u673A\u4E32\u53E3</button></div>
-      <p id="flash-state" role="status">\u8BF7\u5148\u9009\u62E9\u4E0E\u677F\u578B\u5339\u914D\u7684\u56FA\u4EF6\u5305</p>
-      <label id="agreement" hidden><input type="checkbox"> \u5DF2\u6838\u5BF9\u677F\u578B\u4E0E\u5199\u5165\u8BA1\u5212\uFF0C\u5DF2\u5907\u4EFD\u6570\u636E\u5E76\u65AD\u5F00\u8D1F\u8F7D</label>
-      <button class="f-btn primary" id="burn">\u5F00\u59CB\u5B89\u5168\u70E7\u5F55</button>
+      <label id="agreement" hidden><input type="checkbox"> \u5DF2\u6838\u5BF9\u677F\u578B\u548C\u5199\u5165\u8BA1\u5212\uFF0C\u5DF2\u5907\u4EFD\u6570\u636E\u5E76\u65AD\u5F00\u8D1F\u8F7D</label>
+      <button class="f-btn primary" id="burn">\u5F00\u59CB\u5347\u7EA7</button>
       <div id="flash-progress" hidden><span></span><progress max="100" value="0"></progress>
         <span></span><progress max="100" value="0"></progress></div>
-      <h3 class="card-heading">\u70E7\u5F55\u65E5\u5FD7 <button class="f-btn" id="clear-flash">\u6E05\u7A7A</button></h3>
-      <pre class="console-box" role="log" aria-label="\u70E7\u5F55\u65E5\u5FD7"></pre>
-    </div>`;
+    </section>`;
   const $3 = (selector) => root.querySelector(selector);
   const supported = !!navigator.serial && window.isSecureContext;
   $3("#usb-help").hidden = supported;
   const board = $3("#flash-board"), choose = $3(".drop-area"), input = $3("input[type=file]");
   const modes = root.querySelectorAll("[data-mode]"), grid = $3(".board-grid"), fetchOnline = $3("#fetch-online");
-  const detect = $3("#detect"), release = $3("#release"), burn = $3("#burn"), agree = $3("input[type=checkbox]");
+  const detect = $3("#detect"), release = $3("#release"), burn = $3("#burn"), agree = $3("#agreement input");
   const list = $3(".partition-list"), output = $3("pre"), progress = $3("#flash-progress");
-  let pack, loader, transport, plan, busy = false;
+  const methods = root.querySelectorAll("[data-method]"), manual = $3("#manual-boot");
+  const backup = $3("#backup"), erase = $3("#erase"), reset = $3("#flash-reset"), refresh = $3("#read-table");
+  const backupProgress = $3("#backup-progress");
+  let pack, loader, transport, plan, actual, busy = false, removed = false, method = "upgrade";
   let mode2 = "local", selected, boards = [], userSelected = false;
   function log(line) {
     output.textContent = (output.textContent + (/* @__PURE__ */ new Date()).toLocaleTimeString() + "  " + line + "\n").slice(-32e3);
@@ -13665,39 +13795,46 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
     $3("#flash-state").textContent = message;
     $3("#flash-state").classList.toggle("bad", error);
     log(message);
-    record(message, error ? "error" : "info");
+    if (error) notify2(message, "error");
+    else record(message);
   }
   function controls2() {
-    const locked = busy || !!transport;
     const online = mode2 === "online";
     for (const button2 of modes) {
-      button2.disabled = locked || button2.dataset.mode === "online" && !selected;
+      button2.disabled = busy || button2.dataset.mode === "online" && !selected;
       button2.setAttribute("aria-pressed", button2.dataset.mode === mode2);
     }
     grid.hidden = !boards.length || !online && !!selected;
     boards.forEach((item, i) => {
       const card = grid.children[i];
-      card.disabled = locked || !item.available;
+      card.disabled = busy || !item.available;
       card.setAttribute("aria-pressed", online && item === selected);
     });
     $3("#online-firmware").hidden = !online;
     $3("#local-firmware").hidden = online;
-    fetchOnline.disabled = locked || !online || !selected;
-    choose.disabled = board.disabled = locked || online;
-    detect.disabled = locked || !supported || !pack || pack.variant !== (online ? selected.variant : board.value);
-    release.disabled = busy || !transport;
+    fetchOnline.disabled = busy || !online || !selected;
+    choose.disabled = board.disabled = busy || online;
+    manual.disabled = detect.disabled = busy || !!transport || !supported;
+    release.disabled = reset.disabled = backup.disabled = erase.disabled = refresh.disabled = busy || !actual;
+    $3("#flash-link").textContent = actual ? "\u5DF2\u8FDE\u63A5 \xB7 ESP32-C3 \xB7 4 MiB" : transport ? "\u8FDE\u63A5\u4E2D\u2026" : "\u672A\u8FDE\u63A5";
+    $3("#boot-help").hidden = !!actual;
+    for (const button2 of methods) {
+      button2.disabled = busy;
+      button2.setAttribute("aria-pressed", button2.dataset.method === method);
+    }
+    const install = method === "install";
+    burn.textContent = install ? "\u64E6\u9664\u5E76\u70E7\u5F55" : "\u5F00\u59CB\u5347\u7EA7";
+    burn.className = "f-btn " + (install ? "danger" : "primary");
     $3("#agreement").hidden = !plan;
     agree.disabled = busy;
     burn.disabled = busy || !plan || !agree.checked;
   }
   function resetPackage() {
     pack = plan = null;
-    agree.checked = false;
-    list.replaceChildren();
+    method = "upgrade";
     $3("#pack-name").textContent = $3("#digest").textContent = "";
     $3("#digest").hidden = progress.hidden = true;
-    $3("#flash-state").classList.remove("bad");
-    $3("#flash-state").textContent = mode2 === "online" ? "\u8BF7\u6838\u5BF9\u5B9E\u9645\u677F\u578B\uFF0C\u62C9\u53D6\u5E76\u6821\u9A8C\u56FA\u4EF6" : "\u8BF7\u5148\u9009\u62E9\u4E0E\u677F\u578B\u5339\u914D\u7684\u56FA\u4EF6\u5305";
+    renderPlan();
     controls2();
   }
   function selectBoard(item) {
@@ -13759,12 +13896,47 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
     }
     controls2();
   }
+  function renderTable() {
+    const current2 = actual && decodeTable(actual);
+    const target = pack && decodeTable(pack.files[1].data);
+    const summary = $3("#table-summary");
+    const messages2 = [current2?.reason ?? "\u8FDE\u63A5\u70E7\u5F55\u4E32\u53E3\u540E\u81EA\u52A8\u8BFB\u53D6\u8BBE\u5907\u5206\u533A"];
+    if (!target) messages2.push("\u8F7D\u5165\u56FA\u4EF6\u540E\u53EF\u5BF9\u6BD4");
+    else if (current2) messages2.push(sameBytes(actual, pack.files[1].data) ? "\u4E24\u8868\u5B8C\u5168\u4E00\u81F4" : "\u4E24\u8868\u4E0D\u4E00\u81F4\uFF0C\u7981\u6B62\u6B63\u5E38\u5347\u7EA7");
+    if (current2?.state === "invalid") messages2.push("\u4EC5\u663E\u793A\u53EF\u8BC6\u522B\u7684\u6761\u76EE");
+    summary.textContent = messages2.join(" \xB7 ");
+    const rows = $3("tbody");
+    rows.replaceChildren();
+    for (const { name, before, after, change } of compareTables(current2, target)) {
+      const row2 = rows.insertRow();
+      for (const value of [name, describe(before), describe(after), change]) row2.insertCell().textContent = value;
+      row2.dataset.change = change;
+    }
+    $3(".partition-scroll").hidden = !rows.children.length;
+  }
+  function renderPlan() {
+    agree.checked = false;
+    renderTable();
+    const note = $3("#plan-note");
+    const mismatch = actual && pack && !sameBytes(actual, pack.files[1].data);
+    note.classList.toggle("bad", method === "install" || !!mismatch);
+    note.textContent = method === "install" ? "\u6E05\u7A7A\u5168\u90E8\u56FA\u4EF6\u3001\u8BBE\u7F6E\u3001\u914D\u5BF9\u548C\u76D1\u6D4B\u5386\u53F2\uFF0C\u518D\u5199\u5165\u4E09\u6BB5\u56FA\u4EF6\u3002" : mismatch ? "\u5F53\u524D\u5206\u533A\u8868\u4E3A\u7A7A\u767D\u6216\u4E0E\u56FA\u4EF6\u4E0D\u5339\u914D\u3002\u8BF7\u5148\u5907\u4EFD\uFF0C\u6838\u5BF9\u540E\u9009\u62E9\u9996\u6B21\u5B89\u88C5\u3002" : (plan?.label ?? "\u5206\u533A\u8868\u5B8C\u5168\u4E00\u81F4\u65F6\u53EF\u5347\u7EA7") + "\uFF0C\u4FDD\u7559 NVS \u8BBE\u7F6E\u3001\u914D\u5BF9\u548C\u76D1\u6D4B\u5386\u53F2\u3002";
+    if (progress.hidden) segments();
+  }
+  async function preview() {
+    plan = null;
+    if (actual && pack && (method === "install" || sameBytes(actual, pack.files[1].data))) {
+      plan = await planFlashWrites(loader, pack, method, actual);
+    }
+    renderPlan();
+  }
   function segments() {
     list.replaceChildren();
+    if (!pack) return;
     pack.files.forEach((file, i) => {
       const row2 = document.createElement("div");
       row2.className = "partition-row";
-      const action2 = plan ? plan.files.includes(file) ? "\u5199\u5165" : "\u8DF3\u8FC7" : "\u5F85\u68C0\u6D4B";
+      const action2 = plan ? plan.files.includes(file) ? "\u5199\u5165" : "\u8DF3\u8FC7" : actual ? "\u5DF2\u963B\u6B62" : "\u5F85\u68C0\u6D4B";
       for (const value of [names[i], address(file) + " \xB7 " + file.data.length + " B", action2]) {
         const cell = document.createElement("span");
         cell.textContent = value;
@@ -13802,13 +13974,13 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
       $3("#pack-name").textContent += ` \xB7 ${variants[pack.variant]} \xB7 ${pack.version || "\u7248\u672C\u672A\u77E5"} \xB7 ESP32-C3 \xB7 ${pack.flashMB} MB`;
       $3("#digest").textContent = "SHA-256 " + digest;
       $3("#digest").hidden = false;
-      segments();
+      await preview();
       status("\u56FA\u4EF6 SHA-256 \u6821\u9A8C\u901A\u8FC7" + (pack.variant === "dev" ? " \xB7 \u6D4B\u8BD5\u5305\u4E0D\u53EF\u7528\u4E8E\u6210\u54C1" : ""));
     } catch (e) {
-      status("\u56FA\u4EF6\u6821\u9A8C\u5931\u8D25 \xB7 " + e.message, true);
+      status((pack ? "\u8BBE\u5907\u68C0\u6D4B\u5931\u8D25" : "\u56FA\u4EF6\u6821\u9A8C\u5931\u8D25") + " \xB7 " + e.message, true);
+      if (pack) await close();
     } finally {
-      busy = false;
-      controls2();
+      await finish();
     }
   }
   for (const button2 of modes) {
@@ -13842,74 +14014,151 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
   $3("#clear-flash").onclick = () => {
     output.textContent = "";
   };
+  $3("#export-flash").onclick = () => download2("flash-log.txt", output.textContent);
   async function close() {
+    const active = transport;
+    actual = transport = loader = plan = null;
+    removed = false;
+    method = "upgrade";
+    backupProgress.hidden = true;
+    renderPlan();
     try {
-      await transport?.disconnect();
+      await active?.disconnect();
     } catch (e) {
-      status("\u4E32\u53E3\u5DF2\u79FB\u9664\u6216\u65E0\u6CD5\u5173\u95ED \xB7 " + e.message, true);
+      log("\u4E32\u53E3\u5DF2\u79FB\u9664\u6216\u65E0\u6CD5\u5173\u95ED \xB7 " + e.message);
     }
-    transport = loader = plan = null;
-    agree.checked = busy = false;
-    if (pack && progress.hidden) segments();
     releaseSerial();
+  }
+  async function finish() {
+    if (removed) {
+      status("\u8BBE\u5907\u5DF2\u79FB\u9664\uFF0C\u8BF7\u91CD\u65B0\u8FDE\u63A5\u70E7\u5F55\u4E32\u53E3", true);
+      await close();
+    }
+    busy = false;
     controls2();
   }
-  release.onclick = async () => {
-    busy = true;
-    controls2();
-    status("\u7ED3\u675F\u5237\u673A\u4F1A\u8BDD\uFF0C\u5982\u9700\u8FD0\u884C\u539F\u7A0B\u5E8F\u8BF7\u624B\u52A8\u590D\u4F4D");
-    await close();
-  };
-  navigator.serial?.addEventListener("disconnect", (e) => {
-    if (!busy && transport && transport.device === (e.port ?? e.target)) {
-      busy = true;
-      controls2();
-      status("\u8BBE\u5907\u5DF2\u79FB\u9664\uFF0C\u8BF7\u91CD\u65B0\u8FDE\u63A5", true);
-      close();
-    }
-  });
-  detect.onclick = async () => {
-    if (detect.disabled) return;
+  async function run(button2, action2) {
+    if (busy || button2.disabled) return;
     busy = true;
     controls2();
     try {
-      if (!await claimSerial()) return;
-      progress.hidden = true;
-      segments();
-      const port = await navigator.serial.requestPort();
-      transport = new Transport(port);
-      status("\u6B63\u5728\u68C0\u6D4B\u82AF\u7247\u3001Flash \u5BB9\u91CF\u548C\u5206\u533A\u8868\u2026");
-      loader = new ESPLoader({ transport, baudrate: 115200, terminal: {
-        clean() {
-        },
-        writeLine: log,
-        write: (s) => {
-          if (s.trim() && s !== ".") log(s);
-        }
-      } });
-      await loader.main();
-      plan = await planFlashWrites(loader, pack);
-      segments();
-      status("ESP32-C3 \xB7 4 MB \xB7 " + plan.label);
+      await action2();
     } catch (e) {
-      status(e.name === "NotFoundError" ? "\u5DF2\u53D6\u6D88\u9009\u62E9\u4E32\u53E3" : "\u672A\u5199\u5165 \xB7 " + e.message, true);
+      status(e.name === "NotFoundError" ? "\u5DF2\u53D6\u6D88\u9009\u62E9\u4E32\u53E3" : e.message, true);
       await close();
     } finally {
-      busy = false;
-      controls2();
+      await finish();
     }
-  };
-  burn.onclick = async () => {
-    if (busy || !plan || !agree.checked) return;
-    busy = true;
+  }
+  navigator.serial?.addEventListener("disconnect", (e) => {
+    if (!transport || transport.device !== (e.port ?? e.target)) return;
+    removed = true;
+    dismiss();
+    if (!busy) {
+      busy = true;
+      controls2();
+      finish();
+    }
+  });
+  release.onclick = () => run(release, async () => {
+    await close();
+    status("\u5DF2\u65AD\u5F00\u70E7\u5F55\u3002\u5982\u9700\u542F\u52A8\u56FA\u4EF6\uFF0C\u8BF7\u677E\u5F00 BOOT \u5E76\u77ED\u6309 RESET");
+  });
+  detect.onclick = () => run(detect, async () => {
+    if (!await claimSerial()) return;
+    progress.hidden = true;
+    renderPlan();
+    const port = await navigator.serial.requestPort();
+    transport = new Transport(port);
     controls2();
-    progress.hidden = false;
-    for (const bar of progress.querySelectorAll("progress")) bar.value = 0;
-    status("\u6B63\u5728\u5199\u5165\u548C\u6821\u9A8C\uFF0C\u8BF7\u52FF\u65AD\u5F00 USB");
+    loader = new ESPLoader({ transport, baudrate: 115200, terminal: {
+      clean() {
+      },
+      writeLine: log,
+      write: (s) => {
+        if (s.trim() && s !== ".") log(s);
+      }
+    } });
+    status(manual.checked ? "\u8BF7\u677E\u5F00 BOOT\uFF0C\u6B63\u5728\u8FDE\u63A5\u4E0B\u8F7D\u6A21\u5F0F\u2026" : "\u6B63\u5728\u81EA\u52A8\u8FDE\u63A5\u3002\u82E5\u957F\u65F6\u95F4\u65E0\u54CD\u5E94\uFF0C\u8BF7\u6309\u4E0A\u65B9 BOOT \u6B65\u9AA4\u64CD\u4F5C");
     try {
+      await loader.main(manual.checked ? "no_reset" : "default_reset");
+    } catch (e) {
+      throw new Error("\u70E7\u5F55\u8FDE\u63A5\u5931\u8D25\u3002" + bootHelp + "\u52FE\u9009\u300C\u5DF2\u624B\u52A8\u8FDB\u5165\u4E0B\u8F7D\u6A21\u5F0F\u300D\u540E\u91CD\u8BD5 \xB7 " + e.message);
+    }
+    manual.checked = false;
+    status("\u5DF2\u8FDB\u5165\u4E0B\u8F7D\u6A21\u5F0F\uFF0C\u8BF7\u677E\u5F00 BOOT\u3002\u6B63\u5728\u6838\u5BF9\u82AF\u7247\u3001\u5BB9\u91CF\u548C\u5206\u533A\u8868\u2026");
+    await refreshTable();
+  });
+  async function refreshTable() {
+    actual = await readTable(loader);
+    await preview();
+    status("\u5DF2\u8BFB\u53D6\u8BBE\u5907\u5206\u533A\u8868 \xB7 " + decodeTable(actual).reason);
+  }
+  refresh.onclick = () => run(refresh, refreshTable);
+  for (const button2 of methods) {
+    button2.onclick = () => run(button2, async () => {
+      method = button2.dataset.method;
+      progress.hidden = true;
+      await preview();
+    });
+  }
+  backup.onclick = () => run(backup, async () => {
+    const [label, bar] = backupProgress.children;
+    backupProgress.hidden = false;
+    status("\u6B63\u5728\u5907\u4EFD\u5B8C\u6574 Flash\uFF0C\u8BF7\u52FF\u65AD\u5F00 USB");
+    const report = (percent) => {
+      bar.value = percent;
+      label.textContent = percent === 99 ? "\u6B63\u5728\u6821\u9A8C\u6574\u7247 MD5\u2026" : "\u5B8C\u6574\u5907\u4EFD \xB7 " + percent + "%";
+    };
+    report(0);
+    const bytes = await backupFlash(loader, report);
+    const stamp = (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+    download2("esp32c3-4MiB-" + stamp + ".bin", new Blob([bytes], { type: "application/octet-stream" }));
+    status("4 MiB \u5907\u4EFD\u5DF2\u6821\u9A8C\uFF0C\u5DF2\u53D1\u8D77\u4E0B\u8F7D\u3002\u8BF7\u786E\u8BA4\u6587\u4EF6\u5DF2\u4FDD\u5B58\u540E\u518D\u64E6\u9664");
+  });
+  async function resetDevice(message) {
+    try {
+      await resetUsb(transport.device);
+      status(message + "\u5DF2\u53D1\u9001\u590D\u4F4D\u4FE1\u53F7\u3002\u82E5\u672A\u542F\u52A8\uFF0C\u8BF7\u677E\u5F00 BOOT \u5E76\u77ED\u6309 RESET");
+    } catch {
+      status(message + "\u590D\u4F4D\u672A\u786E\u8BA4\uFF0C\u8BF7\u677E\u5F00 BOOT \u5E76\u77ED\u6309 RESET", true);
+    }
+    await close();
+  }
+  reset.onclick = () => run(reset, async () => {
+    if (await confirm("\u8BF7\u677E\u5F00 BOOT\u3002\u590D\u4F4D\u5C06\u7ED3\u675F\u70E7\u5F55\u8FDE\u63A5\u5E76\u5C1D\u8BD5\u542F\u52A8\u8BBE\u5907\u3002", "\u590D\u4F4D\u8BBE\u5907") && !removed) {
+      await resetDevice("");
+    }
+  });
+  const eraseWarning = "\u5C06\u6C38\u4E45\u6E05\u9664 4 MiB Flash \u4E2D\u7684\u56FA\u4EF6\u3001\u8BBE\u7F6E\u3001\u6821\u51C6\u3001\u914D\u5BF9\u548C\u76D1\u6D4B\u5386\u53F2\u3002\u8BF7\u786E\u8BA4\u5907\u4EFD\u5DF2\u4FDD\u5B58\u3001\u8D1F\u8F7D\u5DF2\u65AD\u5F00\u3002";
+  erase.onclick = () => run(erase, async () => {
+    if (!await confirm(eraseWarning + "\u64E6\u9664\u540E\u8BBE\u5907\u65E0\u6CD5\u6B63\u5E38\u542F\u52A8\uFF0C\u9700\u91CD\u65B0\u5B89\u88C5\u56FA\u4EF6\u3002", "\u4EC5\u64E6\u9664\u5168\u7247") || removed) return;
+    status("\u6B63\u5728\u64E6\u9664\u5E76\u6821\u9A8C\u5168\u90E8 Flash\uFF0C\u8BF7\u52FF\u65AD\u5F00 USB");
+    await eraseFlash(loader);
+    await refreshTable();
+    status("\u5168\u7247\u64E6\u9664\u5DF2\u6821\u9A8C\u3002\u8BBE\u5907\u4ECD\u5728\u4E0B\u8F7D\u6A21\u5F0F\uFF0C\u53EF\u9009\u62E9\u9996\u6B21\u5B89\u88C5");
+  });
+  burn.onclick = () => run(burn, async () => {
+    if (plan.erase && !await confirm(eraseWarning + "\u968F\u540E\u5C06\u5B89\u88C5 " + variants[pack.variant] + "\u3002", "\u64E6\u9664\u5E76\u70E7\u5F55")) return;
+    if (removed) return;
+    agree.checked = false;
+    const current2 = await readTable(loader);
+    if (!sameBytes(actual, current2)) throw new Error("\u8BBE\u5907\u5206\u533A\u8868\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u8FDE\u63A5\u5E76\u786E\u8BA4");
+    const checked = await planFlashWrites(loader, pack, method, current2);
+    if (checked.files.length !== plan.files.length || checked.erase !== plan.erase || removed) {
+      throw new Error("\u5199\u5165\u8BA1\u5212\u5DF2\u53D8\u5316\uFF0C\u8BF7\u91CD\u65B0\u8FDE\u63A5\u5E76\u786E\u8BA4");
+    }
+    progress.hidden = false;
+    const [label, bar, part, sub] = progress.children;
+    bar.value = sub.value = 0;
+    part.textContent = "";
+    try {
+      if (plan.erase) {
+        label.textContent = "\u6B63\u5728\u5168\u7247\u64E6\u9664\u5E76\u6821\u9A8C\u2026";
+        status("\u6B63\u5728\u5168\u7247\u64E6\u9664\u3001\u5199\u5165\u548C\u6821\u9A8C\uFF0C\u8BF7\u52FF\u65AD\u5F00 USB");
+      } else status("\u6B63\u5728\u5199\u5165\u548C\u6821\u9A8C\uFF0C\u8BF7\u52FF\u65AD\u5F00 USB");
       await flashSegments(loader, plan, (file, percent, total) => {
         const i = pack.files.indexOf(file);
-        const [label, bar, part, sub] = progress.children;
         label.textContent = "\u603B\u8FDB\u5EA6 " + total + "%";
         bar.value = total;
         part.textContent = names[i] + " \xB7 " + percent + "%";
@@ -13920,18 +14169,15 @@ function mountFlashPanel(root, { claimSerial, releaseSerial, record }) {
           log(names[i] + " MD5 \u6821\u9A8C\u901A\u8FC7");
         }
       });
-      try {
-        await loader.after("hard_reset");
-        status("\u5199\u5165\u548C\u6821\u9A8C\u5B8C\u6210\uFF0C\u5DF2\u8BF7\u6C42\u590D\u4F4D\uFF0C\u8BF7\u68C0\u67E5\u542F\u52A8\u72B6\u6001");
-      } catch {
-        status("\u5199\u5165\u548C\u6821\u9A8C\u5B8C\u6210\uFF0C\u8BF7\u624B\u52A8\u590D\u4F4D");
-      }
+      await resetDevice("\u5199\u5165\u548C\u6821\u9A8C\u5B8C\u6210\u3002");
+      label.textContent = "\u5199\u5165\u548C\u6821\u9A8C\u5B8C\u6210 \xB7 100%";
+      part.textContent = $3("#flash-state").textContent;
     } catch (e) {
-      status("\u70E7\u5F55\u672A\u5B8C\u6210\uFF0C\u8BF7\u91CD\u65B0\u8FDB\u5165\u4E0B\u8F7D\u6A21\u5F0F \xB7 " + e.message, true);
-    } finally {
-      await close();
+      label.textContent = "\u70E7\u5F55\u672A\u5B8C\u6210 \xB7 " + e.message;
+      throw new Error("\u70E7\u5F55\u672A\u5B8C\u6210\uFF0C\u8BF7\u91CD\u65B0\u8FDB\u5165\u4E0B\u8F7D\u6A21\u5F0F \xB7 " + e.message);
     }
-  };
+  });
+  renderPlan();
   controls2();
   loadCatalog();
 }
@@ -14152,7 +14398,7 @@ function saveUrl(name, url) {
 }
 function download(name, data) {
   const json = name.endsWith(".json");
-  const blob = new Blob(
+  const blob = data instanceof Blob ? data : new Blob(
     [typeof data === "string" ? data : JSON.stringify(data, null, 2)],
     { type: json ? "application/json" : "text/plain;charset=utf-8" }
   );
@@ -15205,8 +15451,8 @@ function settings() {
       <div class="seg"><button data-glass-choice="on">\u6BDB\u73BB\u7483</button><button data-glass-choice="off">\u5B9E\u5FC3</button></div>
     </div>
     <div class="accent-options">
-      <div class="accent-swatches">${ACCENT_PRESETS.map(({ name, hex }) => `<button class="accent-swatch" title="${name}" aria-label="${name}"
-        style="--swatch:${hex}" data-accent="${hex}"></button>`).join("")}</div>
+      <div class="accent-swatches">${ACCENT_PRESETS.map(({ name, hex: hex2 }) => `<button class="accent-swatch" title="${name}" aria-label="${name}"
+        style="--swatch:${hex2}" data-accent="${hex2}"></button>`).join("")}</div>
       <div class="accent-custom"><label for="accent-color">\u81EA\u5B9A\u4E49\u5F3A\u8C03\u8272</label><input id="accent-color" type="color">
         <input id="accent-hex" aria-label="\u5341\u516D\u8FDB\u5236\u989C\u8272" maxlength="9" spellcheck="false"></div>
     </div>
@@ -15231,7 +15477,7 @@ function settings() {
   </section>`;
 }
 function setupAppearance(app, actions) {
-  const toggle = $("#theme-toggle"), color = $("#accent-color"), hex = $("#accent-hex");
+  const toggle = $("#theme-toggle"), color = $("#accent-color"), hex2 = $("#accent-hex");
   const enabled = $("#bg-enabled"), rotate = $("#bg-rotate"), blur = $("#bg-blur"), file = $("#wallpaper");
   function paint({ theme, glass, accent }) {
     toggle.innerHTML = icon(theme === "dark" ? "sun" : "moon");
@@ -15241,21 +15487,21 @@ function setupAppearance(app, actions) {
     for (const el of all("[data-glass-choice]")) el.setAttribute("aria-pressed", el.dataset.glassChoice === glass);
     for (const el of all("[data-accent]")) el.setAttribute("aria-pressed", el.dataset.accent === accent);
     color.value = accent.slice(0, 7);
-    hex.value = accent;
+    hex2.value = accent;
     app.refresh();
   }
   for (const el of all("[data-theme-choice]")) el.onclick = () => setTheme(el.dataset.themeChoice);
   for (const el of all("[data-glass-choice]")) el.onclick = () => setGlass(el.dataset.glassChoice);
   for (const el of all("[data-accent]")) el.onclick = () => setAccent(el.dataset.accent);
   color.oninput = () => setAccent(color.value);
-  hex.onchange = () => {
-    if (!setAccent(hex.value)) {
-      hex.value = getAppearance().accent;
+  hex2.onchange = () => {
+    if (!setAccent(hex2.value)) {
+      hex2.value = getAppearance().accent;
       app.notify("\u8BF7\u8F93\u5165\u6709\u6548\u5341\u516D\u8FDB\u5236\u989C\u8272", "warn");
     }
   };
-  hex.onkeydown = (e) => {
-    if (e.key === "Enter") hex.blur();
+  hex2.onkeydown = (e) => {
+    if (e.key === "Enter") hex2.blur();
   };
   function wallpaper(bg) {
     enabled.checked = bg.enabled;
@@ -15344,7 +15590,14 @@ function setupPreferences(app) {
   };
 }
 function flash() {
-  return '<div class="two-columns"><section id="flasher" class="f-card"></section><section id="splash" class="f-card"></section></div>';
+  return `<section class="f-card toolbar" id="monitor-tools">
+    <strong>\u76D1\u63A7\u8FDE\u63A5</strong><span class="subtle">\u9876\u680F\u8FDE\u63A5\u76D1\u63A7\u540E\u53EF\u63A7\u5236\u8F93\u51FA</span>
+    <span>\u8D1F\u8F7D\u8F93\u51FA \xB7 ${readout("output")}</span>
+    ${device("enable", "\u5F00\u901A\u8F93\u51FA")}${device("stop", "\u5173\u65AD\u8F93\u51FA", "danger")}
+    ${device("reset-usb", "USB \u76D1\u63A7\u590D\u4F4D")}
+  </section>
+  <div class="two-columns" id="flasher"></div>
+  <section id="splash" class="f-card"></section>`;
 }
 function wifiSummary(p) {
   if (!p.wifiEnabled) return "\u5DF2\u5173\u95ED";
@@ -15431,7 +15684,16 @@ function mountPages(app, ScopeController2) {
   const appendLog = setupLogs(app, actions);
   const preferences2 = setupPreferences(app);
   setupAppearance(app, actions);
-  mountFlashPanel($("#flasher"), { claimSerial: app.claimSerial, releaseSerial: app.releaseSerial, record: app.record });
+  actions["reset-usb"] = () => app.resetMonitor();
+  mountFlashPanel($("#flasher"), {
+    claimSerial: app.claimSerial,
+    releaseSerial: app.releaseSerial,
+    record: app.record,
+    notify: app.notify,
+    confirm: app.confirm.bind(app),
+    dismiss: () => app.dismiss?.(),
+    download
+  });
   mountSplashPanel($("#splash"), { download, notify: app.notify });
   protection.fill();
   radio.reset();
@@ -15454,6 +15716,7 @@ function mountPages(app, ScopeController2) {
       const key = el.dataset.do;
       let disabled = !online || pending2.has(key);
       if (key === "enable") disabled ||= app.latest?.state !== "OFF";
+      if (key === "reset-usb") disabled ||= app.latest?.transportSource !== "usb" || app.latest.outputEnabled;
       if (key === "clear") disabled ||= app.latest?.state !== "FAULT_LATCHED";
       if (key === "mute") put(el, app.settings.buzzer_mute ?? app.latest?.buzzerMuted ? "\u6062\u590D\u8702\u9E23\u5668" : "\u8702\u9E23\u5668\u9759\u97F3");
       if (key === "send") disabled ||= !serial;
@@ -15703,21 +15966,21 @@ var AppStore = class {
   sync() {
     const demo = this.online && mode.value === "demo";
     const status = this.online ? "\u5DF2\u8FDE\u63A5" : this.busy ? "\u5904\u7406\u4E2D" : this.retry ? "\u7B49\u5F85\u91CD\u8FDE" : "\u672A\u8FDE\u63A5";
-    mode.disabled = ip.disabled = this.busy || this.online;
+    mode.disabled = ip.disabled = this.busy || this.online || this.flashing;
     interval.disabled = this.busy;
     ip.hidden = mode.value !== "http" && !usbDeviceIp(this.latest);
     const { blocked, message } = this.getMixedContentState();
     $2("#mixed-content-banner").hidden = !blocked;
     $2("#mixed-content-msg").textContent = message ?? "";
     $2("[data-action=switch-usb]").disabled = mode.disabled;
-    connect.disabled = this.busy || blocked && !this.online && !this.retry || this.flashing && mode.value === "usb";
+    connect.disabled = this.busy || blocked && !this.online && !this.retry || this.flashing;
     connect.classList.toggle("primary", !this.online);
-    connect.textContent = this.online ? "\u65AD\u5F00" : this.retry ? "\u53D6\u6D88\u91CD\u8FDE" : "\u8FDE\u63A5";
+    connect.textContent = this.online ? "\u65AD\u5F00\u76D1\u63A7" : this.retry ? "\u53D6\u6D88\u91CD\u8FDE" : "\u8FDE\u63A5\u76D1\u63A7";
     stop.disabled = !this.link || !(this.online || this.latest);
     $2("#connection-dot").className = "connection-dot" + (this.online ? " online" : this.busy || this.retry ? " pending" : "");
-    $2("#link-chip").textContent = this.online ? (demo ? "DEMO \xB7 " : "") + this.latest.board : status;
+    $2("#link-chip").textContent = this.flashing ? "USB \u70E7\u5F55\u6A21\u5F0F" : this.online ? (demo ? "DEMO \xB7 " : "") + this.latest.board : status;
     if (!this.online) $2("#link-rate").textContent = "\u2014 Hz";
-    $2("#bottom-status").textContent = mode.selectedOptions[0].text + " \xB7 " + status + (demo ? " \xB7 " + DEMO_SCENARIOS[this.scenario] : "") + (this.flashing ? " \xB7 \u5237\u673A\u4E32\u53E3\u5360\u7528\u4E2D" : "");
+    $2("#bottom-status").textContent = this.flashing ? "USB \u70E7\u5F55\u6A21\u5F0F \xB7 \u76D1\u63A7\u5DF2\u6682\u505C" : "\u76D1\u63A7 \xB7 " + mode.selectedOptions[0].text + " \xB7 " + status + (demo ? " \xB7 " + DEMO_SCENARIOS[this.scenario] : "");
     $2("#demo-banner").hidden = !demo;
     this.pages.sync();
     this.refresh();
@@ -15876,7 +16139,7 @@ var AppStore = class {
     if (this.busy || this.link) return;
     this.cancelRetry();
     const kind = mode.value;
-    if (kind === "usb" && this.flashing) return this.notify("\u8BF7\u5148\u65AD\u5F00\u5237\u673A\u4E32\u53E3", "warn");
+    if (this.flashing) return this.notify("\u8BF7\u5148\u65AD\u5F00\u70E7\u5F55\u8FDE\u63A5", "warn");
     if (kind === "usb" && !SerialTransport.isSupported()) {
       return this.diagnose("USB", "Web Serial \u4E0D\u53EF\u7528", "\u8BF7\u5728\u684C\u9762 Chrome / Edge \u4E2D\u901A\u8FC7 HTTPS \u6216 localhost \u6253\u5F00\u3002");
     }
@@ -15915,7 +16178,7 @@ var AppStore = class {
       this.sync();
     }
   }
-  async disconnect() {
+  async disconnect(reset = false) {
     this.cancelRetry();
     this.dismiss?.();
     const link = this.link;
@@ -15928,22 +16191,39 @@ var AppStore = class {
     this.pages.disconnected();
     this.sync();
     try {
-      await link.disconnect();
+      if (reset && link instanceof SerialTransport) await link.disconnect(true, true);
+      else await link.disconnect();
       this.record("\u5DF2\u65AD\u5F00 " + mode.selectedOptions[0].text);
     } finally {
       this.busy = false;
       this.sync();
     }
   }
+  async resetMonitor() {
+    const link = this.link;
+    if (!(link instanceof SerialTransport) || !this.online || this.busy) return;
+    if (this.latest?.outputEnabled) throw new Error("\u8BF7\u5148\u5173\u65AD\u8D1F\u8F7D\u8F93\u51FA");
+    if (!await this.confirm("\u5C06\u505C\u6B62\u76D1\u63A7\u5E76\u590D\u4F4D\u8BBE\u5907\u3002\u8BF7\u65AD\u5F00\u8D1F\u8F7D\uFF0C\u677E\u5F00 BOOT\uFF0C\u590D\u4F4D\u540E\u91CD\u65B0\u8FDE\u63A5\u76D1\u63A7\u3002", "\u590D\u4F4D\u8BBE\u5907")) return;
+    if (link !== this.link || !this.online || this.busy || this.latest?.outputEnabled) return;
+    try {
+      await this.disconnect(true);
+      this.notify("\u5DF2\u53D1\u9001\u590D\u4F4D\u4FE1\u53F7\u3002\u82E5\u8BBE\u5907\u672A\u91CD\u542F\uFF0C\u8BF7\u677E\u5F00 BOOT \u5E76\u77ED\u6309 RESET");
+    } catch (error) {
+      throw new Error("\u590D\u4F4D\u672A\u786E\u8BA4\uFF0C\u8BF7\u677E\u5F00 BOOT \u5E76\u77ED\u6309 RESET \xB7 " + error.message);
+    }
+  }
   claimSerial = async () => {
     if (this.busy || this.flashing) throw new Error("\u8FDE\u63A5\u64CD\u4F5C\u8FDB\u884C\u4E2D\uFF0C\u8BF7\u7A0D\u540E\u518D\u8BD5");
-    if (this.link instanceof SerialTransport) {
-      if (!await this.confirm("\u76D1\u63A7\u6B63\u5728\u4F7F\u7528 USB \u4E32\u53E3\u3002\u786E\u8BA4\u540E\u5C06\u505C\u6B62\u9065\u6D4B\u5E76\u91CA\u653E\u7AEF\u53E3\u3002\u8BF7\u5148\u5173\u65AD\u8F93\u51FA\u5E76\u65AD\u5F00\u8D1F\u8F7D\u3002", "\u65AD\u5F00\u76D1\u63A7")) return false;
+    if (this.link) {
+      const powered = () => mode.value !== "demo" && this.latest?.outputEnabled;
+      if (powered()) throw new Error("\u8BF7\u5148\u5173\u65AD\u8F93\u51FA\u5E76\u65AD\u5F00\u8D1F\u8F7D\uFF0C\u518D\u8FDE\u63A5\u70E7\u5F55");
+      if (!await this.confirm("\u5C06\u505C\u6B62\u5F53\u524D\u76D1\u63A7\uFF0C\u91CA\u653E\u8FDE\u63A5\u5E76\u9009\u62E9 USB \u70E7\u5F55\u4E32\u53E3\u3002\u8BF7\u786E\u8BA4\u5DF2\u65AD\u5F00\u8D1F\u8F7D\u3002", "\u65AD\u5F00\u76D1\u63A7")) return false;
+      if (powered()) throw new Error("\u8F93\u51FA\u5DF2\u5F00\u901A\uFF0C\u8BF7\u5148\u5173\u65AD\u8F93\u51FA");
     }
     this.cancelRetry();
     this.flashing = true;
     this.sync();
-    if (this.link instanceof SerialTransport) await this.disconnect();
+    if (this.link) await this.disconnect();
     return true;
   };
   releaseSerial = () => {
@@ -15951,7 +16231,7 @@ var AppStore = class {
     this.sync();
   };
   async demo(scenario) {
-    if (this.busy) return;
+    if (this.busy || this.flashing) return;
     if (this.online && mode.value !== "demo") {
       if (!await this.confirm("\u5C06\u65AD\u5F00\u5F53\u524D\u8BBE\u5907\u76D1\u63A7\uFF0C\u8BBE\u5907\u8F93\u51FA\u4E0D\u4F1A\u81EA\u52A8\u5173\u65AD\u3002", "\u5207\u6362\u6F14\u793A")) return;
       await this.disconnect();

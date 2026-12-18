@@ -4,6 +4,16 @@ import { JsonLineRpcClient, normalizeTelemetry, normalizeSettings, normalizeCali
 const encoder = new TextEncoder()
 const offline = () => new Error('串口已断开')
 
+// Release BOOT (DTR) before pulsing EN (RTS), including on USB Serial/JTAG.
+export async function resetUsb(port) {
+  try {
+    await port.setSignals({dataTerminalReady: false, requestToSend: true})
+    await new Promise(resolve => setTimeout(resolve, 100))
+  } finally {
+    await port.setSignals({dataTerminalReady: false, requestToSend: false})
+  }
+}
+
 function commandLog(line) {
   if (!line.includes('_pass"')) return line
   const command = JSON.parse(line)
@@ -126,16 +136,16 @@ export class SerialTransport {
     s.writing = false
   }
 
-  disconnect(stopStream = true) {
+  disconnect(stopStream = true, reset = false) {
     if (this.closing) return this.closing
     const s = this.session
     if (!s) return Promise.resolve()
     this.session = null
-    this.closing = this.release(s, stopStream).finally(() => { this.closing = null })
+    this.closing = this.release(s, stopStream, reset).finally(() => { this.closing = null })
     return this.closing
   }
 
-  async release(s, stopStream) {
+  async release(s, stopStream, reset) {
     if (!s.opening) return
     try { await s.opening } catch { return }
     if (s.unplug) {
@@ -152,7 +162,11 @@ export class SerialTransport {
     await Promise.allSettled([s.reader?.cancel(), s.writing ? s.writer.abort?.() : undefined, s.reading])
     s.reader?.releaseLock()
     s.writer?.releaseLock()
-    await s.port.close()
+    try {
+      if (reset) await resetUsb(s.port)
+    } finally {
+      await s.port.close()
+    }
   }
 
   publish(raw, s) {

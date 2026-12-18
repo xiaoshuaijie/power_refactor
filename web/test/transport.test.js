@@ -73,6 +73,23 @@ test('serial handshake, optional unsupported calibration, UTF-8 framing, command
   assert.equal(port.closed, true)
 })
 
+test('USB reset releases BOOT and RTS and closes the port even on failure', async () => {
+  for (const fail of [false, true]) {
+    const port = new FakePort(), signals = []
+    const usb = new SerialTransport()
+    await usb.connect({port})
+    port.setSignals = async value => {
+      assert.equal(port.closed, false)
+      signals.push(value)
+      if (fail && value.requestToSend) throw new Error('no RTS')
+    }
+    if (fail) await assert.rejects(usb.disconnect(true, true), /no RTS/)
+    else await usb.disconnect(true, true)
+    assert.equal(port.closed, true)
+    assert.deepEqual(signals, [true,false].map(requestToSend => ({dataTerminalReady:false, requestToSend})))
+  }
+})
+
 test('serial diagnostics, Wi-Fi, pairing, display and 384-byte UTF-8 limit', async t => {
   const port = new FakePort(), logs = []
   const usb = new SerialTransport({onLine: (direction, line) => logs.push(line)})

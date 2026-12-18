@@ -149,22 +149,22 @@ export class AppStore {
   sync() {
     const demo = this.online && mode.value === 'demo'
     const status = this.online ? '已连接' : this.busy ? '处理中' : this.retry ? '等待重连' : '未连接'
-    mode.disabled = ip.disabled = this.busy || this.online
+    mode.disabled = ip.disabled = this.busy || this.online || this.flashing
     interval.disabled = this.busy
     ip.hidden = mode.value !== 'http' && !usbDeviceIp(this.latest)
     const {blocked, message} = this.getMixedContentState()
     $('#mixed-content-banner').hidden = !blocked
     $('#mixed-content-msg').textContent = message ?? ''
     $('[data-action=switch-usb]').disabled = mode.disabled
-    connect.disabled = this.busy || (blocked && !this.online && !this.retry) || (this.flashing && mode.value === 'usb')
+    connect.disabled = this.busy || (blocked && !this.online && !this.retry) || this.flashing
     connect.classList.toggle('primary', !this.online)
-    connect.textContent = this.online ? '断开' : this.retry ? '取消重连' : '连接'
+    connect.textContent = this.online ? '断开监控' : this.retry ? '取消重连' : '连接监控'
     stop.disabled = !this.link || !(this.online || this.latest)
     $('#connection-dot').className = 'connection-dot' + (this.online ? ' online' : this.busy || this.retry ? ' pending' : '')
-    $('#link-chip').textContent = this.online ? (demo ? 'DEMO · ' : '') + this.latest.board : status
+    $('#link-chip').textContent = this.flashing ? 'USB 烧录模式' : this.online ? (demo ? 'DEMO · ' : '') + this.latest.board : status
     if (!this.online) $('#link-rate').textContent = '— Hz'
-    $('#bottom-status').textContent = mode.selectedOptions[0].text + ' · ' + status +
-      (demo ? ' · ' + DEMO_SCENARIOS[this.scenario] : '') + (this.flashing ? ' · 刷机串口占用中' : '')
+    $('#bottom-status').textContent = this.flashing ? 'USB 烧录模式 · 监控已暂停' :
+      '监控 · ' + mode.selectedOptions[0].text + ' · ' + status + (demo ? ' · ' + DEMO_SCENARIOS[this.scenario] : '')
     $('#demo-banner').hidden = !demo
     this.pages.sync()
     this.refresh()
@@ -326,7 +326,7 @@ export class AppStore {
     if (this.busy || this.link) return
     this.cancelRetry()
     const kind = mode.value
-    if (kind === 'usb' && this.flashing) return this.notify('请先断开刷机串口', 'warn')
+    if (this.flashing) return this.notify('请先断开烧录连接', 'warn')
     if (kind === 'usb' && !SerialTransport.isSupported()) {
       return this.diagnose('USB', 'Web Serial 不可用', '请在桌面 Chrome / Edge 中通过 HTTPS 或 localhost 打开。')
     }
@@ -361,7 +361,7 @@ export class AppStore {
       this.sync()
     }
   }
-  async disconnect() {
+  async disconnect(reset = false) {
     this.cancelRetry()
     this.dismiss?.()
     const link = this.link
@@ -374,28 +374,45 @@ export class AppStore {
     this.pages.disconnected()
     this.sync()
     try {
-      await link.disconnect()
+      if (reset && link instanceof SerialTransport) await link.disconnect(true, true)
+      else await link.disconnect()
       this.record('已断开 ' + mode.selectedOptions[0].text)
     } finally {
       this.busy = false
       this.sync()
     }
   }
+  async resetMonitor() {
+    const link = this.link
+    if (!(link instanceof SerialTransport) || !this.online || this.busy) return
+    if (this.latest?.outputEnabled) throw new Error('请先关断负载输出')
+    if (!await this.confirm('将停止监控并复位设备。请断开负载，松开 BOOT，复位后重新连接监控。', '复位设备')) return
+    if (link !== this.link || !this.online || this.busy || this.latest?.outputEnabled) return
+    try {
+      await this.disconnect(true)
+      this.notify('已发送复位信号。若设备未重启，请松开 BOOT 并短按 RESET')
+    } catch (error) {
+      throw new Error('复位未确认，请松开 BOOT 并短按 RESET · ' + error.message)
+    }
+  }
   claimSerial = async () => {
     if (this.busy || this.flashing) throw new Error('连接操作进行中，请稍后再试')
-    if (this.link instanceof SerialTransport) {
-      if (!await this.confirm('监控正在使用 USB 串口。确认后将停止遥测并释放端口。请先关断输出并断开负载。', '断开监控')) return false
+    if (this.link) {
+      const powered = () => mode.value !== 'demo' && this.latest?.outputEnabled
+      if (powered()) throw new Error('请先关断输出并断开负载，再连接烧录')
+      if (!await this.confirm('将停止当前监控，释放连接并选择 USB 烧录串口。请确认已断开负载。', '断开监控')) return false
+      if (powered()) throw new Error('输出已开通，请先关断输出')
     }
     this.cancelRetry()
     this.flashing = true
     this.sync()
-    if (this.link instanceof SerialTransport) await this.disconnect()
+    if (this.link) await this.disconnect()
     return true
   }
   releaseSerial = () => { this.flashing = false; this.sync() }
 
   async demo(scenario) {
-    if (this.busy) return
+    if (this.busy || this.flashing) return
     if (this.online && mode.value !== 'demo') {
       if (!await this.confirm('将断开当前设备监控，设备输出不会自动关断。', '切换演示')) return
       await this.disconnect()

@@ -6,7 +6,8 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import md5 from 'js-md5';
 import { inspect, maxSize, parseCatalog, parsePackage, sha256, variants, writePlan } from '../src/firmware.js';
-import { flashSegments, planFlashWrites } from '../src/flash-panel.js';
+import { flashSegments } from '../src/flash-panel.js';
+import { backupFlash, compareTables, decodeTable, eraseFlash, planFlashWrites, readTable } from '../src/flash-device.js';
 import { packFirmware } from '../../tools/pack-firmware.mjs';
 import { assemblePages } from '../../tools/assemble-pages.mjs';
 
@@ -62,6 +63,7 @@ function device(current = table) {
     chip:{CHIP_NAME:'ESP32-C3'}, IS_STUB:true,
     getSecurityInfo:async () => ({chipId:5, flashCryptCnt:0,parsedFlags:{}}),
     detectFlashSize:async () => '4MB',
+    readFlash:async () => current,
     flashMd5sum:async address => md5(address === 0 ? boot : current)
   };
 }
@@ -80,11 +82,14 @@ test('matching bootloader and table only update factory app', async () => {
   const plan = await inspect(device(),pack);
   assert.deepEqual(plan.files.map(f=>f.address),[0x10000]);
 });
-test('blank layout and bootloader change use three disjoint writes', async () => {
+test('blank layout requires explicit install, bootloader change permits disjoint upgrade writes', async () => {
   const changed = device();
   changed.flashMd5sum = async a => a === 0 ? 'other' : md5(table);
-  for (const loader of [device(Buffer.alloc(0xc00,255)), changed]) {
-    const plan = await inspect(loader,pack);
+  const blank = device(Buffer.alloc(0xc00,255));
+  await assert.rejects(planFlashWrites(blank, pack), /首次安装/);
+  for (const loader of [blank, changed]) {
+    const plan = await planFlashWrites(loader,pack,loader === blank ? 'install' : 'upgrade');
+    assert.equal(!!plan.erase, loader === blank);
     assert.deepEqual(plan.files.map(f=>f.address),[0,0x8000,0x10000]);
     loader.writeFlash = async opts => {
       assert.equal(opts.eraseAll,false);
@@ -169,9 +174,13 @@ test('flash panel requires matching readback and verifies each segment before re
     await assert.rejects(planFlashWrites({...device(), readFlash: async () => readback}, pack), /读回/);
   }
   const loader = {...device(blank), readFlash: async () => blank};
-  const plan = await planFlashWrites(loader, pack);
+  const plan = await planFlashWrites(loader, pack, 'install');
   const verified = [], progress = [];
+  let erases = 0;
+  loader.eraseFlash = async () => { erases++ };
+  loader.flashMd5sum = async () => md5(Buffer.alloc(0x400000, 255));
   loader.writeFlash = async options => {
+    assert.equal(erases, 1);
     assert.equal(options.eraseAll, false);
     assert.equal(options.fileArray.length, 1);
     const [file] = options.fileArray;
@@ -186,9 +195,82 @@ test('flash panel requires matching readback and verifies each segment before re
   assert.deepEqual(verified, [0, 0x8000, 0x10000]);
   assert.deepEqual(progress, [...progress].sort((a,b) => a-b));
   assert.equal(progress.at(-1), 100);
+  loader.flashMd5sum = async () => 'not erased';
+  await assert.rejects(flashSegments(loader, plan, () => assert.fail()), /全片擦除校验失败/);
   loader.writeFlash = async () => { throw new Error('MD5 mismatch'); };
-  await assert.rejects(flashSegments(loader, plan, () => assert.fail()), /MD5/);
+  await assert.rejects(flashSegments(loader, await planFlashWrites(device(), pack), () => assert.fail()), /MD5/);
+  assert.equal(erases, 2);
 });
+
+test('display and compare legacy, blank and damaged tables without permitting normal upgrade', async () => {
+  const legacy = makeTable(true)
+  const current = decodeTable(await readTable(device(legacy)))
+  const target = decodeTable(table)
+  assert.equal(current.state, 'valid')
+  assert.deepEqual(current.entries[0], {name:'nvs', address:0x9000, size:0x5000, type:1, subtype:2, flags:0})
+  assert.deepEqual(compareTables(current, target).map(row => [row.name, row.change]), [
+    ['nvs','变化'], ['otadata','移除'], ['app0','移除'], ['spiffs','移除'], ['coredump','移除'],
+    ['phy_init','新增'], ['factory','新增']
+  ])
+  for (const key of ['address', 'flags', 'type', 'subtype']) {
+    const changed = structuredClone(target)
+    changed.entries[0][key]++
+    assert.deepEqual(compareTables(changed, target).map(row => row.change), ['变化','相同','相同'])
+  }
+  assert.equal(decodeTable(Buffer.alloc(table.length, 255)).state, 'blank')
+  assert.equal(decodeTable(Buffer.from(table).fill(255, 96)).state, 'unchecked')
+  const corrupt = Buffer.from(table).fill(0, 112, 128)
+  assert.equal(decodeTable(corrupt).state, 'invalid')
+  for (const bytes of [legacy, corrupt, Buffer.alloc(table.length)]) {
+    await assert.rejects(planFlashWrites(device(bytes), pack, 'upgrade'), /分区表/)
+    const plan = await planFlashWrites(device(bytes), pack, 'install')
+    assert.equal(plan.erase, true)
+    assert.deepEqual(plan.files, pack.files)
+  }
+})
+
+test('full backup covers history and requires the correct length and hash', async () => {
+  const flash = Buffer.alloc(0x400000)
+  flash[flash.length - 1] = 0xaa
+  let next = 0
+  const loader = {...device(), readFlash: async (start, size, report) => {
+    assert.equal(start, next)
+    next += size
+    report(null, size, size)
+    return flash.subarray(start, next)
+  }, flashMd5sum: async (addr, size) => {
+    assert.deepEqual([addr, size], [0, flash.length])
+    return md5(flash)
+  }}
+  const progress = []
+  const bytes = await backupFlash(loader, p => progress.push(p))
+  assert.equal(Buffer.compare(bytes, flash), 0)
+  assert.equal(progress.at(-1), 100)
+  assert.ok(progress.slice(0, -1).every(p => p < 100))
+  next = 0
+  await assert.rejects(backupFlash({...loader, flashMd5sum: async () => 'bad'}, () => {}), /校验/)
+  await assert.rejects(backupFlash(device(), () => {}), /长度/)
+})
+
+test('unsafe devices cannot be installed, backed up or erased, and full erase is verified', async () => {
+  let erases = 0
+  const loader = {...device(), eraseFlash: async () => erases++}
+  for (const override of [{IS_STUB:false}, {chip:{CHIP_NAME:'ESP32'}}, {detectFlashSize:async () => '8MB'},
+    {getSecurityInfo:async () => ({chipId:5, flashCryptCnt:1, parsedFlags:{}})}]) {
+    const unsafe = {...loader, ...override}
+    await assert.rejects(eraseFlash(unsafe))
+    await assert.rejects(backupFlash(unsafe, () => {}))
+    await assert.rejects(planFlashWrites(unsafe, pack, 'install'))
+  }
+  assert.equal(erases, 0)
+  await assert.rejects(eraseFlash(loader), /校验/)
+  loader.flashMd5sum = async (addr, length) => {
+    assert.deepEqual([addr, length], [0, 0x400000])
+    return md5(Buffer.alloc(length, 255))
+  }
+  await eraseFlash(loader)
+  assert.equal(erases, 2)
+})
 
 const catalogBoard = {
   ...boards[0], available: true, url: './firmware/' + boards[0].asset,

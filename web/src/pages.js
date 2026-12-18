@@ -60,7 +60,7 @@ function saveUrl(name, url) {
 }
 export function download(name, data) {
   const json = name.endsWith('.json')
-  const blob = new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)],
+  const blob = data instanceof Blob ? data : new Blob([typeof data === 'string' ? data : JSON.stringify(data, null, 2)],
     {type: json ? 'application/json' : 'text/plain;charset=utf-8'})
   const url = URL.createObjectURL(blob)
   saveUrl(name, url)
@@ -1161,7 +1161,14 @@ function setupPreferences(app) {
 }
 
 function flash() {
-  return '<div class="two-columns"><section id="flasher" class="f-card"></section><section id="splash" class="f-card"></section></div>'
+  return `<section class="f-card toolbar" id="monitor-tools">
+    <strong>监控连接</strong><span class="subtle">顶栏连接监控后可控制输出</span>
+    <span>负载输出 · ${readout('output')}</span>
+    ${device('enable','开通输出')}${device('stop','关断输出','danger')}
+    ${device('reset-usb','USB 监控复位')}
+  </section>
+  <div class="two-columns" id="flasher"></div>
+  <section id="splash" class="f-card"></section>`
 }
 
 function wifiSummary(p) {
@@ -1242,7 +1249,9 @@ export function mountPages(app, ScopeController) {
   const appendLog = setupLogs(app,actions)
   const preferences = setupPreferences(app)
   setupAppearance(app,actions)
-  mountFlashPanel($('#flasher'), {claimSerial:app.claimSerial,releaseSerial:app.releaseSerial,record:app.record})
+  actions['reset-usb'] = () => app.resetMonitor()
+  mountFlashPanel($('#flasher'), {claimSerial:app.claimSerial, releaseSerial:app.releaseSerial,
+    record:app.record, notify:app.notify, confirm:app.confirm.bind(app), dismiss:() => app.dismiss?.(), download})
   mountSplashPanel($('#splash'), {download,notify:app.notify})
   protection.fill()
   radio.reset()
@@ -1266,6 +1275,7 @@ export function mountPages(app, ScopeController) {
       const key = el.dataset.do
       let disabled = !online || pending.has(key)
       if (key === 'enable') disabled ||= app.latest?.state !== 'OFF'
+      if (key === 'reset-usb') disabled ||= app.latest?.transportSource !== 'usb' || app.latest.outputEnabled
       if (key === 'clear') disabled ||= app.latest?.state !== 'FAULT_LATCHED'
       if (key === 'mute') put(el,(app.settings.buzzer_mute ?? app.latest?.buzzerMuted)?'恢复蜂鸣器':'蜂鸣器静音')
       if (key === 'send') disabled ||= !serial

@@ -452,6 +452,23 @@ option { background: var(--bg-page); color: var(--text-1); }
 .console-input input { flex: 1; font-family: var(--mono); }
 
 /* Firmware and ST7789 splash preview */
+#monitor-tools { gap: 10px 14px; padding-block: 12px; }
+#monitor-tools .subtle { margin-right: auto; }
+#flasher { align-items: start; }
+#boot-help { padding: 12px; border-radius: var(--radius-sm); background: var(--inset); }
+#boot-help label, #agreement { line-height: 1.7; }
+#flash-state { color: var(--accent-text); }
+#flasher .bad { color: var(--coral); margin: 0; }
+#flasher .flash-method button { flex: 1 1 auto; min-height: 32px; }
+#flasher [data-method=install][aria-pressed=true] { color: var(--coral); background: var(--coral-soft); }
+.partition-scroll { overflow: auto; max-height: 310px; border-radius: var(--radius-sm); background: var(--inset); }
+.partition-scroll table { width: 100%; border-collapse: collapse; text-align: left; font-size: 12px; }
+.partition-scroll :is(th, td) { padding: 8px; white-space: nowrap; }
+.partition-scroll th { position: sticky; top: 0; background: var(--popover); color: var(--text-2); }
+.partition-scroll td { font-family: var(--mono); white-space: pre; border-top: 1px solid var(--line); line-height: 1.6; }
+.partition-scroll [data-change] td:last-child { color: var(--amber); }
+.partition-scroll [data-change="相同"] td:last-child { color: var(--emerald); }
+.partition-scroll [data-change="—"] td:last-child { color: var(--text-2); }
 .panel-stack { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
 .panel-stack .card-heading { margin-bottom: 0; }
 .panel-stack .console-box { height: 20vh; }
