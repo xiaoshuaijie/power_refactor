@@ -81,7 +81,7 @@ export function normalizeTelemetry(raw, transportSource = 'usb', prevTracker = {
     dieTempC: hasDieTemp ? m.die_temp_c : null, hasDieTemp,
     chargeMah: num(m.mah ?? m.charge_mah), energyMwh: num(m.mwh ?? m.energy_mwh),
     sampleAgeMs: num(m.age_ms ?? m.sample_age_ms), effectiveHz: num(m.hz ?? m.effective_hz),
-    ...peaks, wifiEnabled: n.wifi_enabled ?? wifiMode !== 'off', wifiMode,
+    monitor: raw.monitor, ...peaks, wifiEnabled: n.wifi_enabled ?? wifiMode !== 'off', wifiMode,
     mac: n.mac ?? '', ssid: n.ssid ?? '', rssi: num(n.rssi), staClients: num(n.sta_clients),
     apRunning: !!n.ap_running, httpRunning: !!n.http_running, espnowReady: !!n.espnow_ready,
     pairingActive: !!n.pairing_active, remoteMac: n.remote_mac ?? '',

@@ -217,6 +217,7 @@ class NetService
   static esp_err_t HandleHttpPostEnergyReset(httpd_req_t* req);
   static esp_err_t HandleHttpGetSettings(httpd_req_t* req);
   static esp_err_t HandleHttpPutSettings(httpd_req_t* req);
+  static esp_err_t HandleHttpPostMonitor(httpd_req_t* req);
   static esp_err_t HandleHttpPostCalibrate(httpd_req_t* req);
   static bool ReadHttpBody(httpd_req_t* req, char* buf, size_t cap, size_t& out_len);
   static esp_err_t SendJsonResponse(httpd_req_t* req, HttpStatusInfo status,
@@ -233,7 +234,7 @@ class NetService
   httpd_handle_t httpd_ = nullptr;
   WaveformSnapshot http_waveform_scratch_{};
   // One httpd task dispatches handlers serially. Never use this from RunLoop.
-  char http_json_scratch_[1536] = {};
+  char http_json_scratch_[2048] = {};
   bool pending_wifi_reconfig_ = false;
   bool pending_wifi_enable_ = false;
   WifiMode pending_wifi_mode_ = WifiMode::OFF;

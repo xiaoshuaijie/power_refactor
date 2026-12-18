@@ -673,10 +673,53 @@ void TestWholePolicyOrNothing()
   EXPECT_EQ(ctrl.ProcessCommandImmediate(hb, 1700), CommandResult::REJECTED_NOT_READY);
 }
 
+void TestMonitor()
+{
+  MockHarness h;
+  PowerControl ctrl({}, h.Hooks());
+  ControlCommand cmd{};
+  cmd.type = CommandType::MONITOR_START;
+  cmd.limits = {48.f, 23.f, 2.f};
+  EXPECT_EQ(ctrl.ProcessCommandImmediate(cmd, 0), CommandResult::OK);
+  const auto sample = [&](unsigned t, float i, bool valid = true)
+  {
+    auto s = MakeGoodSample(t, 24, i);
+    s.valid = valid;
+    EXPECT_TRUE(ctrl.PushSample(s, {}));
+    ctrl.Step(t);
+  };
+  sample(1, 3);
+  sample(2, 4);
+  sample(3, 0, false);
+  sample(4, 3);
+  EXPECT_EQ(ctrl.ProcessCommandImmediate(cmd, 4), CommandResult::REJECTED_NOT_READY);
+  sample(5, 2);
+  sample(6, -5);
+  cmd.type = CommandType::MONITOR_STOP;
+  EXPECT_EQ(ctrl.ProcessCommandImmediate(cmd, 7), CommandResult::OK);
+  sample(8, 8);
+  auto m = ctrl.GetSnapshot().monitor;
+  EXPECT_EQ(m.samples, 5U);
+  EXPECT_EQ(m.power.count, 2U);
+  EXPECT_EQ(m.power.peak, 120.f);
+  EXPECT_EQ(m.current.count, 2U);
+  EXPECT_EQ(m.voltage.count, 1U);
+  EXPECT_FALSE(m.running);
+  EXPECT_FALSE(h.hw_output);
+  cmd.type = CommandType::MONITOR_START;
+  cmd.limits = {};
+  EXPECT_EQ(ctrl.ProcessCommandImmediate(cmd, 9), CommandResult::OK);
+  sample(10, 1);
+  m = ctrl.GetSnapshot().monitor;
+  EXPECT_EQ(m.power.count, 0U);
+  EXPECT_EQ(m.power.peak, 24.f);
+}
+
 }  // namespace
 
 int main()
 {
+  RUN_TEST(TestMonitor);
   RUN_TEST(TestCancelVersusBegin);
   RUN_TEST(TestOverlappingFaultsAndRelease);
   RUN_TEST(TestCommandTimeoutOwnership);

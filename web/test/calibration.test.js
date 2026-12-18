@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {validateCalibration, computeZeroOffsets, computeGainFromReference} from '../src/calibration.js'
+import {verifyCalibration, validateCalibration, computeZeroOffsets, computeGainFromReference} from '../src/calibration.js'
 
 const cal = {shunt_gain: 2, voltage_gain: 0.5, current_offset_a: 1, voltage_offset_v: -2}
 test('gains have open boundaries, offsets closed boundaries and all fields must be finite', () => {
@@ -31,4 +31,11 @@ test('reference inversion with non-zero offset, percent errors and zero guards',
   for (const patch of [{reference: 0}, {measured: 1}, {currentGain: 0}, {offset: NaN}]) {
     assert.throws(() => computeGainFromReference({...input, ...patch}))
   }
+})
+
+test('calibration readback must match the stored float32 values for every field', () => {
+  const expected = {...cal, current_offset_a: 0.002283}
+  verifyCalibration(expected, {...cal, current_offset_a: 0.00228299992})
+  assert.throws(() => verifyCalibration(expected, {...cal,current_offset_a:0.002284}))
+  assert.throws(() => verifyCalibration(expected, {}))
 })

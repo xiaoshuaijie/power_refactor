@@ -128,6 +128,13 @@ void TestSettingsStoreValidationDefaultsAndRateLimit()
     EXPECT_EQ(store.WriteCount(), 2U);
     EXPECT_FALSE(store.IsDirty());
 
+    // Calibration commits even inside the rate limit, but identical writes do not.
+    s.calibration.current_offset_a = 0.002283f;
+    EXPECT_TRUE(store.UpdateAndScheduleSave(s, 3001U));
+    EXPECT_TRUE(store.UpdateAndScheduleSave(s, 3002U));
+    EXPECT_EQ(store.WriteCount(), 3U);
+    EXPECT_FALSE(store.IsDirty());
+
     // Reject invalid settings (NaN/0 gain) without corrupting current settings
     SettingsData bad = s;
     bad.calibration.shunt_gain = 0.0f;
@@ -142,6 +149,7 @@ void TestSettingsStoreValidationDefaultsAndRateLimit()
     EXPECT_FALSE(store.UsedDefaultsOnLoad());
     EXPECT_NEAR(store.Get().protection.ocp_limit_a, 17.0, 1e-6);
     EXPECT_EQ(store.Get().rotation, DisplayRotation::DEG_270);
+    EXPECT_EQ(store.Get().calibration.current_offset_a, 0.002283f);
   }
 
   // 3. Loading Normal blob on Pro board MUST fail and fall back to safe Pro defaults

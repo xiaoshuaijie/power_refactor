@@ -51,6 +51,7 @@ class Writer
       __attribute__((format(printf, 2, 3)))
 #endif
       ;
+  void AppendMonitor(const MonitorSession& session) noexcept;
   void AppendNetwork(const NetStatus& net) noexcept;
   void AppendCredentials(const SettingsData& s) noexcept;
   void AppendSettings(const SettingsData& s) noexcept;
@@ -467,6 +468,7 @@ enum class ParsedCmdKind : uint8_t
   BENCH_BEEP = 20,
   DIAGNOSTICS,
   DISPLAY,
+  MONITOR,
 };
 
 /// @brief 解析后的控制台命令结构（零堆、宿主可测） / Parsed command payload (zero heap).
@@ -546,6 +548,10 @@ struct WifiRequest
   WifiMode mode = WifiMode::OFF;
 };
 
+bool ParseMonitor(const char* body, size_t len, ControlCommand& cmd) noexcept;
+void ParseCalibration(const char* body, size_t len, ParsedCommand& cmd) noexcept;
+CommandResult ApplyCalibration(const ParsedCommand& cmd, IAppFacade& facade,
+                               CommandSource source) noexcept;
 void ParseConfigJson(const char* line, size_t len, bool wifi_only,
                      ParsedCommand& cmd) noexcept;
 void ParsePairJson(const char* line, size_t len, ParsedCommand& cmd) noexcept;
@@ -610,7 +616,7 @@ class UsbConsoleProcessor
 {
  public:
   static constexpr size_t kMaxLineBytes = 384U;
-  static constexpr size_t kMaxResponseBytes = 1280U;
+  static constexpr size_t kMaxResponseBytes = 2048U;
   static constexpr uint32_t kMinStreamIntervalMs = 20U;
   static constexpr uint32_t kMaxStreamIntervalMs = 10000U;
 
@@ -673,14 +679,14 @@ class UsbConsole
   static void TaskEntry(UsbConsole* self);
   void RunLoop();
   void FeedBytes(const uint8_t* data, size_t len);
-  void WriteRateLimited(const char* data, size_t len);
+  void WriteLine(const char* data, size_t len, bool stream = false);
 
   LibXR::UART& uart_;
   IAppFacade& facade_;
   LibXR::Thread thread_{};
   LibXR::Semaphore rx_sem_{0};
   UsbConsoleProcessor processor_{};
-  TxRateLimiter rate_limiter_{40960U, 4096U};
+  TxRateLimiter rate_limiter_{81920U, 4096U};
 
   std::atomic<bool> started_{false};
   std::atomic<bool> running_{false};

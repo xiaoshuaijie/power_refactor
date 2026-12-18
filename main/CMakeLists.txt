@@ -57,3 +57,9 @@ endif()
 # Enable official XRobot integration (Modules/CMakeLists.txt + freshness check).
 set(XROBOT_MODULES_DIR "${CMAKE_CURRENT_LIST_DIR}/../Modules")
 include("${CMAKE_CURRENT_LIST_DIR}/../libxr/cmake/esp32.cmake")
+
+# LibXR v2.0.1's SPI completion ISR calls flash-resident GetRxBuffer().
+# Override registration only in this driver, without editing the submodule.
+set_property(SOURCE "${CMAKE_CURRENT_LIST_DIR}/../libxr/driver/esp/esp_spi.cpp"
+             TARGET_DIRECTORY xr APPEND PROPERTY COMPILE_DEFINITIONS
+             esp_intr_alloc=PowerSampleSpiIntrAlloc)

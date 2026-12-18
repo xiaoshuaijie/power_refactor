@@ -132,7 +132,9 @@ size_t FormatHttpStatusJson(const PowerSnapshot& snap, const NetStatus& net,
       static_cast<unsigned>(e.valid_samples), Bool(net.wifi_enabled), ToString(net.mode),
       net.ip);
   out.AppendNetwork(net);
-  out.Append("}}");
+  out.Append("}");
+  out.AppendMonitor(snap.monitor);
+  out.Append("}");
   return out.Size();
 }
 
@@ -144,8 +146,8 @@ size_t FormatHttpSettingsJson(const SettingsData& s, char* out_buf,
              static_cast<unsigned>(APP_PROTOCOL_VERSION));
   out.AppendSettings(s);
   out.Append(
-      "},\"calibration\":{\"shunt_gain\":%.6f,\"voltage_gain\":%.6f,"
-      "\"current_offset_a\":%.6f,\"voltage_offset_v\":%.6f}}",
+      "},\"calibration\":{\"shunt_gain\":%.9g,\"voltage_gain\":%.9g,"
+      "\"current_offset_a\":%.9g,\"voltage_offset_v\":%.9g}}",
       static_cast<double>(s.calibration.shunt_gain),
       static_cast<double>(s.calibration.voltage_gain),
       static_cast<double>(s.calibration.current_offset_a),
@@ -703,6 +705,8 @@ bool NetService::ConfigureWifiAndHttp(bool enable, WifiMode mode)
     return false;
   }
   wifi_started_ = true;
+  // Avoid waiting for the phone hotspot's DTIM between dashboard requests.
+  if (mode == WifiMode::STA) (void)esp_wifi_set_ps(WIFI_PS_NONE);
 
   if (mode == WifiMode::AP)
   {
@@ -723,7 +727,7 @@ bool NetService::StartHttpServer()
   }
 
   httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-  cfg.stack_size = 4096U;
+  cfg.stack_size = 8192U;
   cfg.task_priority = tskIDLE_PRIORITY + 2U;
   cfg.max_uri_handlers = 18U;
   cfg.uri_match_fn = httpd_uri_match_wildcard;
@@ -749,6 +753,7 @@ bool NetService::StartHttpServer()
       {"/api/v1/energy/reset", HTTP_POST, HandleHttpPostEnergyReset, this},
       {"/api/v1/settings", HTTP_GET, HandleHttpGetSettings, this},
       {"/api/v1/settings", HTTP_PUT, HandleHttpPutSettings, this},
+      {"/api/v1/monitor", HTTP_POST, HandleHttpPostMonitor, this},
       {"/api/v1/calibrate", HTTP_POST, HandleHttpPostCalibrate, this},
       {"/*", HTTP_OPTIONS, HandleHttpOptions, this},
   };
@@ -1398,18 +1403,16 @@ esp_err_t NetService::HandleHttpGetWaveform(httpd_req_t* req)
   (void)httpd_resp_set_hdr(req, "Cache-Control", "no-store");
   SetCorsHeaders(req);
 
-  char chunk[256];
+  // Coalesce waveform rows instead of sending 120 tiny HTTP chunks per poll.
+  auto& chunk = self->http_json_scratch_;
   int n = std::snprintf(chunk, sizeof(chunk),
                         "{\"version\":%u,\"seq\":%u,\"bucket_span_ms\":%u,"
                         "\"count\":%u,\"buckets\":[",
                         static_cast<unsigned>(APP_PROTOCOL_VERSION),
                         static_cast<unsigned>(wave.seq),
                         static_cast<unsigned>(wave.bucket_span_ms), valid_count);
-  if (n <= 0 || static_cast<size_t>(n) >= sizeof(chunk) ||
-      httpd_resp_sendstr_chunk(req, chunk) != ESP_OK)
-  {
-    return ESP_FAIL;
-  }
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(chunk)) return ESP_FAIL;
+  size_t used = static_cast<size_t>(n);
 
   const auto finite_or_zero = [](float v) noexcept
   { return std::isfinite(v) ? static_cast<double>(v) : 0.0; };
@@ -1421,23 +1424,25 @@ esp_err_t NetService::HandleHttpGetWaveform(httpd_req_t* req)
     {
       continue;
     }
-    n = std::snprintf(
-        chunk, sizeof(chunk), "%s[%u,%.9g,%.9g,%.9g,%.9g,%.9g,%.9g]", separator,
-        static_cast<unsigned>(bucket.timestamp_ms), finite_or_zero(bucket.min_voltage_v),
-        finite_or_zero(bucket.max_voltage_v), finite_or_zero(bucket.min_current_a),
-        finite_or_zero(bucket.max_current_a), finite_or_zero(bucket.min_power_w),
-        finite_or_zero(bucket.max_power_w));
-    if (n <= 0 || static_cast<size_t>(n) >= sizeof(chunk) ||
-        httpd_resp_sendstr_chunk(req, chunk) != ESP_OK)
+    if (used + 320U > sizeof(chunk))
     {
-      return ESP_FAIL;
+      if (httpd_resp_send_chunk(req, chunk, used) != ESP_OK) return ESP_FAIL;
+      used = 0;
     }
+    n = std::snprintf(
+        chunk + used, sizeof(chunk) - used, "%s[%u,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f]",
+        separator, static_cast<unsigned>(bucket.timestamp_ms),
+        finite_or_zero(bucket.min_voltage_v), finite_or_zero(bucket.max_voltage_v),
+        finite_or_zero(bucket.min_current_a), finite_or_zero(bucket.max_current_a),
+        finite_or_zero(bucket.min_power_w), finite_or_zero(bucket.max_power_w));
+    if (n <= 0 || static_cast<size_t>(n) >= sizeof(chunk) - used) return ESP_FAIL;
+    used += static_cast<size_t>(n);
     separator = ",";
   }
-  if (httpd_resp_sendstr_chunk(req, "]}") != ESP_OK)
-  {
-    return ESP_FAIL;
-  }
+  if (used + 2U > sizeof(chunk)) return ESP_FAIL;
+  chunk[used++] = ']';
+  chunk[used++] = '}';
+  if (httpd_resp_send_chunk(req, chunk, used) != ESP_OK) return ESP_FAIL;
   return httpd_resp_sendstr_chunk(req, nullptr);
 }
 
@@ -1679,65 +1684,35 @@ esp_err_t NetService::HandleHttpConfig(httpd_req_t* req, bool wifi_only)
   return sent;
 }
 
+esp_err_t NetService::HandleHttpPostMonitor(httpd_req_t* req)
+{
+  auto* self = static_cast<NetService*>(req->user_ctx);
+  if (!self) return ESP_FAIL;
+  auto* body = self->http_json_scratch_;
+  size_t len = 0;
+  ControlCommand cmd{};
+  cmd.source = CommandSource::HTTP_API;
+  if (!ReadHttpBody(req, body, kMaxHttpBodyBytes + 1U, len) ||
+      !json::HasValidObjectBraces(body, len) || !ParseMonitor(body, len, cmd))
+    return SendCommandResult(req, 0, CommandResult::REJECTED_INVALID_ARG);
+  (void)json::ExtractUint32(body, len, "request_id", cmd.request_id);
+  return SendCommandResult(req, cmd.request_id, self->facade_.SubmitCommand(cmd));
+}
+
 esp_err_t NetService::HandleHttpPostCalibrate(httpd_req_t* req)
 {
   auto* self = static_cast<NetService*>(req->user_ctx);
-  if (self == nullptr)
-  {
-    return ESP_FAIL;
-  }
-
-  char body[kMaxHttpBodyBytes] = {};
-  size_t body_len = 0U;
-  if (!ReadHttpBody(req, body, sizeof(body), body_len) ||
-      !json::HasValidObjectBraces(body, body_len))
-  {
-    static constexpr char kErr[] = "{\"error\":\"invalid json body\"}";
-    return SendJsonResponse(req, {400, "400 Bad Request"}, kErr, sizeof(kErr) - 1U);
-  }
-
-  uint32_t request_id = 0U;
-  (void)json::ExtractUint32(body, body_len, "request_id", request_id);
-
-  CalibrationData cal = self->facade_.GetSettings().calibration;
-  bool any_field = false;
-  float fval = 0.0f;
-
-  if (json::ExtractFloat(body, body_len, "shunt_gain", fval))
-  {
-    cal.shunt_gain = fval;
-    any_field = true;
-  }
-  if (json::ExtractFloat(body, body_len, "voltage_gain", fval))
-  {
-    cal.voltage_gain = fval;
-    any_field = true;
-  }
-  if (json::ExtractFloat(body, body_len, "current_offset_a", fval))
-  {
-    cal.current_offset_a = fval;
-    any_field = true;
-  }
-  if (json::ExtractFloat(body, body_len, "voltage_offset_v", fval))
-  {
-    cal.voltage_offset_v = fval;
-    any_field = true;
-  }
-
-  if (!any_field || !CalibrationData::IsValid(cal))
-  {
-    static constexpr char kErr[] = "{\"error\":\"invalid calibration values\"}";
-    return SendJsonResponse(req, {400, "400 Bad Request"}, kErr, sizeof(kErr) - 1U);
-  }
-
-  const CommandResult res = self->facade_.UpdateCalibration(cal, CommandSource::HTTP_API);
-  char out[160] = {};
-  const int n = std::snprintf(out, sizeof(out),
-                              "{\"version\":%u,\"request_id\":%u,\"result\":\"%s\"}",
-                              static_cast<unsigned>(APP_PROTOCOL_VERSION),
-                              static_cast<unsigned>(request_id), ToString(res));
-  return SendJsonResponse(req, HttpStatusFromCommandResult(res), out,
-                          SafeSnprintfLen(n, sizeof(out)));
+  if (!self) return ESP_FAIL;
+  auto* body = self->http_json_scratch_;
+  size_t len = 0;
+  if (!ReadHttpBody(req, body, kMaxHttpBodyBytes + 1U, len) ||
+      !json::HasValidObjectBraces(body, len))
+    return SendCommandResult(req, 0, CommandResult::REJECTED_INVALID_ARG);
+  ParsedCommand cmd{};
+  (void)json::ExtractUint32(body, len, "request_id", cmd.request_id);
+  ParseCalibration(body, len, cmd);
+  return SendCommandResult(req, cmd.request_id,
+                           ApplyCalibration(cmd, self->facade_, CommandSource::HTTP_API));
 }
 
 #endif  // defined(ESP_PLATFORM)

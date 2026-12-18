@@ -12,6 +12,7 @@
 #include "esp_cdc_jtag.hpp"
 #include "esp_gpio.hpp"
 #include "esp_i2c.hpp"
+#include "esp_intr_alloc.h"
 #include "esp_pwm.hpp"
 #include "esp_spi.hpp"
 #include "esp_timebase.hpp"
@@ -29,6 +30,15 @@
 #if defined(CONFIG_POWER_METER_BOARD_PRO) && CONFIG_POWER_METER_BOARD_PRO
 #include "ina228_probe.hpp"
 #endif
+
+// Defer LCD DMA completion while the flash cache is disabled for NVS writes.
+// Only esp_spi.cpp is compiled with the allocator redirect (main/CMakeLists.txt).
+extern "C" esp_err_t PowerSampleSpiIntrAlloc(int source, int flags,
+                                             intr_handler_t handler, void* arg,
+                                             intr_handle_t* handle)
+{
+  return esp_intr_alloc(source, flags & ~ESP_INTR_FLAG_IRAM, handler, arg, handle);
+}
 
 namespace
 {
@@ -92,7 +102,7 @@ alignas(size_t) uint8_t lcd_spi_tx_buf[2U * LCD_DMA_BYTES] = {};
       0U, true);
 
   // USB Serial/JTAG CDC backend (exclusive owner; IDF consoles disabled in sdkconfig).
-  static LibXR::ESP32CDCJtag usb_cdc(1024, 1024, 8);
+  static LibXR::ESP32CDCJtag usb_cdc(1024, 4096, 8);
   LibXR::STDIO::read_ = usb_cdc.read_port_;
   LibXR::STDIO::write_ = usb_cdc.write_port_;
 

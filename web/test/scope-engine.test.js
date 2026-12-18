@@ -133,3 +133,22 @@ test('injected canvas coalesces frames, interpolates hover, freezes, pans, zooms
   controller.destroy()
   assert.deepEqual(handlers, {})
 })
+
+test('manual A/B uses seconds from first retained sample and freezes a live snapshot', () => {
+  const view = {requestAnimationFrame: () => 1}
+  const canvas = {getContext:()=>({}), addEventListener() {}}
+  let result
+  const scope = new ScopeController(canvas,{view,onMeasure:m=>{result=m}})
+  scope.push(point(90000,-1))
+  scope.push(point(92000,-3))
+  for (const args of [[0,0],[-1,1],[1,0],[0,3],[NaN,1]]) {
+    assert.throws(() => scope.setMeasurement(...args))
+  }
+  scope.setMeasurement(.25,1.75)
+  scope.push(point(94000,10))
+  assert.deepEqual(scope.cursors,[90250,91750])
+  assert.equal(scope.data.length,2)
+  assert.equal(scope.buffer.length,3)
+  assert.equal(result.dtSec,1.5)
+  assert.equal(result.peakAbsP,55)
+})

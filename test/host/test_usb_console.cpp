@@ -344,7 +344,11 @@ void TestStatusJson()
       "\"remote_rssi\":-65,\"remote_session_id\":444,\"pairing_active\":true,"
       "\"channel\":1,\"mac\":\"00:00:00:00:00:00\",\"ssid\":\"a\\\"b\\\\c\","
       "\"rssi\":0,\"sta_clients\":0,\"ap_running\":false,\"http_running\":false,"
-      "\"espnow_ready\":false,\"sensor\":\"INA228\",\"sensor_online\":true,"
+      "\"espnow_ready\":false,\"monitor\":{\"running\":false,\"samples\":0,"
+      "\"power\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false},"
+      "\"voltage\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false},"
+      "\"current\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false}},"
+      "\"sensor\":\"INA228\",\"sensor_online\":true,"
       "\"shunt_v\":0.001234,\"on_duration_ms\":84,\"active_runtime_ms\":111,"
       "\"poll_hz\":50.0,\"valid_samples\":33,\"rotation\":90}\n";
   char out[UsbConsoleProcessor::kMaxResponseBytes] = {};

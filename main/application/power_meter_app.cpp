@@ -134,8 +134,8 @@ void PowerMeterApp::Start()
                               LibXR::Thread::Priority::MEDIUM);
 
   (void)ui_manager_.Start();
-  usb_console_.Start(4096U, LibXR::Thread::Priority::LOW);
-  net_service_.Start(4096U, LibXR::Thread::Priority::LOW);
+  usb_console_.Start(8192U, LibXR::Thread::Priority::LOW);
+  net_service_.Start(6144U, LibXR::Thread::Priority::LOW);
 }
 
 void PowerMeterApp::BindSensorTopic()

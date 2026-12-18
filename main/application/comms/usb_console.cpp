@@ -147,6 +147,26 @@ void Writer::Append(const char* format, ...) noexcept
   used_ += static_cast<size_t>(n);
 }
 
+void Writer::AppendMonitor(const MonitorSession& m) noexcept
+{
+  Append(",\"monitor\":{\"running\":%s,\"samples\":%u", Bool(m.running),
+         static_cast<unsigned>(m.samples));
+  const auto channel = [&](const char* name, float limit, const MonitorChannel& c)
+  {
+    Append(",\"%s\":{\"limit\":", name);
+    if (limit < 0.f)
+      Append("null");
+    else
+      Append("%.9g", static_cast<double>(limit));
+    Append(",\"peak\":%.9g,\"count\":%u,\"above\":%s}", static_cast<double>(c.peak),
+           static_cast<unsigned>(c.count), Bool(c.above));
+  };
+  channel("power", m.limits.power, m.power);
+  channel("voltage", m.limits.voltage, m.voltage);
+  channel("current", m.limits.current, m.current);
+  Append("}");
+}
+
 void Writer::AppendNetwork(const NetStatus& net) noexcept
 {
   char peer[18], mac[103], ssid[193];
@@ -319,6 +339,60 @@ size_t FormatResultJson(uint32_t request_id, CommandResult res, const PowerSnaps
 }
 
 }  // namespace
+
+bool ParseMonitor(const char* body, size_t len, ControlCommand& cmd) noexcept
+{
+  char action[12]{};
+  if (!json::ExtractString(body, len, "action", action, sizeof(action))) return false;
+  if (std::strcmp(action, "stop") == 0)
+    cmd.type = CommandType::MONITOR_STOP;
+  else if (std::strcmp(action, "reset") == 0)
+    cmd.type = CommandType::MONITOR_RESET;
+  else if (std::strcmp(action, "start") == 0)
+  {
+    cmd.type = CommandType::MONITOR_START;
+    const auto limit = [&](const char* key, float& value)
+    {
+      if (!json::HasField(body, len, key)) return true;
+      return json::ExtractFloat(body, len, key, value) && value >= 0.f;
+    };
+    return limit("power", cmd.limits.power) && limit("voltage", cmd.limits.voltage) &&
+           limit("current", cmd.limits.current);
+  }
+  else
+    return false;
+  return true;
+}
+
+void ParseCalibration(const char* body, size_t len, ParsedCommand& cmd) noexcept
+{
+  cmd.kind = ParsedCmdKind::CAL_SHOW;
+  const auto field = [&](const char* key, float& value, bool& present)
+  {
+    present = json::HasField(body, len, key);
+    if (!present) return true;
+    cmd.kind = ParsedCmdKind::CAL_SET;
+    return json::ExtractFloat(body, len, key, value);
+  };
+  if (!field("shunt_gain", cmd.shunt_gain, cmd.has_shunt_gain) ||
+      !field("voltage_gain", cmd.voltage_gain, cmd.has_voltage_gain) ||
+      !field("current_offset_a", cmd.current_offset_a, cmd.has_current_offset) ||
+      !field("voltage_offset_v", cmd.voltage_offset_v, cmd.has_voltage_offset))
+    SetError(cmd, "invalid calibration number");
+}
+
+CommandResult ApplyCalibration(const ParsedCommand& cmd, IAppFacade& facade,
+                               CommandSource source) noexcept
+{
+  if (cmd.kind != ParsedCmdKind::CAL_SET) return CommandResult::REJECTED_INVALID_ARG;
+  CalibrationData cal = facade.GetSettings().calibration;
+  if (cmd.has_shunt_gain) cal.shunt_gain = cmd.shunt_gain;
+  if (cmd.has_voltage_gain) cal.voltage_gain = cmd.voltage_gain;
+  if (cmd.has_current_offset) cal.current_offset_a = cmd.current_offset_a;
+  if (cmd.has_voltage_offset) cal.voltage_offset_v = cmd.voltage_offset_v;
+  return CalibrationData::IsValid(cal) ? facade.UpdateCalibration(cal, source)
+                                       : CommandResult::REJECTED_INVALID_ARG;
+}
 
 void ParsePairJson(const char* line, size_t len, ParsedCommand& cmd) noexcept
 {
@@ -654,30 +728,14 @@ ParsedCommand UsbConsoleProcessor::ParseJsonLine(const char* line, size_t len) n
     cmd.kind = ParsedCmdKind::RESET_ENERGY;
     return cmd;
   }
+  if (EqualsIgnoreCase(op, "monitor"))
+  {
+    cmd.kind = ParsedCmdKind::MONITOR;
+    return cmd;
+  }
   if (EqualsIgnoreCase(op, "calibrate") || EqualsIgnoreCase(op, "cal"))
   {
-    bool any = false;
-    if (json::ExtractFloat(line, len, "shunt_gain", cmd.shunt_gain))
-    {
-      cmd.has_shunt_gain = true;
-      any = true;
-    }
-    if (json::ExtractFloat(line, len, "voltage_gain", cmd.voltage_gain))
-    {
-      cmd.has_voltage_gain = true;
-      any = true;
-    }
-    if (json::ExtractFloat(line, len, "current_offset_a", cmd.current_offset_a))
-    {
-      cmd.has_current_offset = true;
-      any = true;
-    }
-    if (json::ExtractFloat(line, len, "voltage_offset_v", cmd.voltage_offset_v))
-    {
-      cmd.has_voltage_offset = true;
-      any = true;
-    }
-    cmd.kind = any ? ParsedCmdKind::CAL_SET : ParsedCmdKind::CAL_SHOW;
+    ParseCalibration(line, len, cmd);
     return cmd;
   }
   if (EqualsIgnoreCase(op, "settings") || EqualsIgnoreCase(op, "cfg"))
@@ -1256,6 +1314,7 @@ size_t UsbConsoleProcessor::FormatStatusJson(const PowerSnapshot& snap,
       json::Bool(snap.fault.local_confirmed), json::Bool(snap.remote_lease_active),
       static_cast<unsigned>(snap.remote_lease_remaining_ms));
   out.AppendNetwork(net);
+  out.AppendMonitor(snap.monitor);
   out.Append(
       ",\"sensor\":\"%s\",\"sensor_online\":%s,\"shunt_v\":%s,\"on_duration_ms\":%u,"
       "\"active_runtime_ms\":%u,\"poll_hz\":%s,\"valid_samples\":%u,\"rotation\":%u}\n",
@@ -1330,6 +1389,7 @@ size_t UsbConsoleProcessor::ProcessLine(const char* line, size_t len, IAppFacade
             out_buf, out_cap,
             "{\"v\":%u,\"request_id\":%u,\"ok\":true,\"cmds\":[\"help\",\"status\","
             "\"output\",\"clear_fault\",\"calibrate\",\"settings\",\"reset_energy\","
+            "\"monitor\","
             "\"stream\",\"bench\",\"diagnostics\",\"display\",\"wifi\",\"pair\"]}\n",
             static_cast<unsigned>(APP_PROTOCOL_VERSION),
             static_cast<unsigned>(parsed.request_id));
@@ -1420,9 +1480,9 @@ size_t UsbConsoleProcessor::ProcessLine(const char* line, size_t len, IAppFacade
       {
         const int n =
             std::snprintf(out_buf, out_cap,
-                          "{\"v\":%u,\"request_id\":%u,\"ok\":true,\"shunt_gain\":%.6f,"
-                          "\"voltage_gain\":%.6f,\"current_offset_a\":%.6f,"
-                          "\"voltage_offset_v\":%.6f}\n",
+                          "{\"v\":%u,\"request_id\":%u,\"ok\":true,\"shunt_gain\":%.9g,"
+                          "\"voltage_gain\":%.9g,\"current_offset_a\":%.9g,"
+                          "\"voltage_offset_v\":%.9g}\n",
                           static_cast<unsigned>(APP_PROTOCOL_VERSION),
                           static_cast<unsigned>(parsed.request_id),
                           static_cast<double>(s.calibration.shunt_gain),
@@ -1433,8 +1493,8 @@ size_t UsbConsoleProcessor::ProcessLine(const char* line, size_t len, IAppFacade
       }
       const int n =
           std::snprintf(out_buf, out_cap,
-                        "cal shunt_gain=%.6f voltage_gain=%.6f current_offset_a=%.6f "
-                        "voltage_offset_v=%.6f\n",
+                        "cal shunt_gain=%.9g voltage_gain=%.9g current_offset_a=%.9g "
+                        "voltage_offset_v=%.9g\n",
                         static_cast<double>(s.calibration.shunt_gain),
                         static_cast<double>(s.calibration.voltage_gain),
                         static_cast<double>(s.calibration.current_offset_a),
@@ -1442,29 +1502,20 @@ size_t UsbConsoleProcessor::ProcessLine(const char* line, size_t len, IAppFacade
       return SafeSnprintfLen(n, out_cap);
     }
 
+    case ParsedCmdKind::MONITOR:
+    {
+      ControlCommand cmd{};
+      cmd.source = CommandSource::USB_CONSOLE;
+      cmd.request_id = parsed.request_id;
+      const auto res = ParseMonitor(line, len, cmd) ? facade.SubmitCommand(cmd)
+                                                    : CommandResult::REJECTED_INVALID_ARG;
+      return FormatResultJson(parsed.request_id, res, facade.GetPowerSnapshot(), "",
+                              out_buf, out_cap);
+    }
+
     case ParsedCmdKind::CAL_SET:
     {
-      CalibrationData cal = facade.GetSettings().calibration;
-      if (parsed.has_shunt_gain)
-      {
-        cal.shunt_gain = parsed.shunt_gain;
-      }
-      if (parsed.has_voltage_gain)
-      {
-        cal.voltage_gain = parsed.voltage_gain;
-      }
-      if (parsed.has_current_offset)
-      {
-        cal.current_offset_a = parsed.current_offset_a;
-      }
-      if (parsed.has_voltage_offset)
-      {
-        cal.voltage_offset_v = parsed.voltage_offset_v;
-      }
-      const CommandResult res =
-          CalibrationData::IsValid(cal)
-              ? facade.UpdateCalibration(cal, CommandSource::USB_CONSOLE)
-              : CommandResult::REJECTED_INVALID_ARG;
+      const auto res = ApplyCalibration(parsed, facade, CommandSource::USB_CONSOLE);
       const PowerSnapshot after = facade.GetPowerSnapshot();
       if (is_json)
       {
@@ -1788,7 +1839,7 @@ void UsbConsole::RunLoop()
         processor_.PollStream(facade_, resp_buf_, sizeof(resp_buf_));
     if (stream_len > 0U)
     {
-      WriteRateLimited(resp_buf_, stream_len);
+      WriteLine(resp_buf_, stream_len, true);
     }
   }
 }
@@ -1803,7 +1854,7 @@ void UsbConsole::FeedBytes(const uint8_t* data, size_t len)
       if (line_overflow_)
       {
         static constexpr char kOverflowMsg[] = "ERR: line too long\n";
-        WriteRateLimited(kOverflowMsg, sizeof(kOverflowMsg) - 1U);
+        WriteLine(kOverflowMsg, sizeof(kOverflowMsg) - 1U);
         line_len_ = 0U;
         line_overflow_ = false;
         continue;
@@ -1814,7 +1865,7 @@ void UsbConsole::FeedBytes(const uint8_t* data, size_t len)
                                                        resp_buf_, sizeof(resp_buf_));
         if (resp_len > 0U)
         {
-          WriteRateLimited(resp_buf_, resp_len);
+          WriteLine(resp_buf_, resp_len);
         }
         line_len_ = 0U;
       }
@@ -1846,40 +1897,25 @@ void UsbConsole::FeedBytes(const uint8_t* data, size_t len)
   }
 }
 
-void UsbConsole::WriteRateLimited(const char* data, size_t len)
+void UsbConsole::WriteLine(const char* data, size_t len, bool stream)
 {
   if (data == nullptr || len == 0U || released_for_flash_.load(std::memory_order_acquire))
   {
     return;
   }
-  const uint32_t now_ms = facade_.NowMs();
-  if (!rate_limiter_.TryConsume(now_ms, len))
-  {
+  // Queue complete JSON lines. Reserve room for a reply even if the host
+  // temporarily stops consuming telemetry. A partial line would break both.
+  if (stream &&
+      (uart_.write_port_->EmptySize() < len + UsbConsoleProcessor::kMaxResponseBytes ||
+       !rate_limiter_.TryConsume(facade_.NowMs(), len)))
     return;
-  }
-
-  // Non-blocking enqueue in bounded chunks so disconnected USB hosts never stall the
-  // task.
-  size_t offset = 0U;
-  while (offset < len)
+  LibXR::WriteOperation op;
+  const LibXR::ConstRawData frame(data, len);
+  const auto err = uart_.Write(frame, op);
+  if (!stream && (err == LibXR::ErrorCode::FULL || err == LibXR::ErrorCode::BUSY))
   {
-    const size_t chunk = ((len - offset) > 128U) ? 128U : (len - offset);
-    LibXR::WriteOperation op;
-    const auto err = uart_.Write(LibXR::ConstRawData(data + offset, chunk), op);
-    if (err == LibXR::ErrorCode::FULL || err == LibXR::ErrorCode::BUSY)
-    {
-      LibXR::Thread::Sleep(2);
-      const auto retry = uart_.Write(LibXR::ConstRawData(data + offset, chunk), op);
-      if (retry != LibXR::ErrorCode::OK)
-      {
-        break;
-      }
-    }
-    else if (err != LibXR::ErrorCode::OK)
-    {
-      break;
-    }
-    offset += chunk;
+    LibXR::Thread::Sleep(2);
+    (void)uart_.Write(frame, op);
   }
 }
 

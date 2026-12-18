@@ -257,6 +257,14 @@ void PowerControl::ProcessSample(const SamplePacket& pkt, uint32_t now_ms)
 
   if (pkt.sample.valid)
   {
+    if (monitor_.running)
+    {
+      ++monitor_.samples;
+      const auto& limits = monitor_.limits;
+      monitor_.power.Observe(std::fabs(pkt.sample.power_w), limits.power);
+      monitor_.voltage.Observe(pkt.sample.bus_voltage_v, limits.voltage);
+      monitor_.current.Observe(std::fabs(pkt.sample.current_a), limits.current);
+    }
     has_valid_sample_ = true;
     sensor_online_ = true;
     last_valid_sample_ms_ = pkt.sample.timestamp_ms;
@@ -757,6 +765,22 @@ CommandResult PowerControl::ExecuteCommand(const ControlCommand& cmd,
       return CommandResult::OK;
     }
 
+    case CommandType::MONITOR_START:
+      if (monitor_.running) return CommandResult::REJECTED_NOT_READY;
+      monitor_ = {};
+      monitor_.limits = cmd.limits;
+      monitor_.running = true;
+      return CommandResult::OK;
+
+    case CommandType::MONITOR_STOP:
+      monitor_.running = false;
+      return CommandResult::OK;
+
+    case CommandType::MONITOR_RESET:
+      if (monitor_.running) return CommandResult::REJECTED_NOT_READY;
+      monitor_ = {};
+      return CommandResult::OK;
+
     case CommandType::MUTE_BUZZER:
     {
       // Muting buzzer NEVER clears FAULT_LATCHED or changes output state.
@@ -873,6 +897,7 @@ void PowerControl::PublishSnapshot(uint32_t now_ms)
   snap.fault = fault_;
   snap.sample = latest_sample_;
   snap.energy = latest_energy_;
+  snap.monitor = monitor_;
   snapshot_.Store(snap);
 }
 

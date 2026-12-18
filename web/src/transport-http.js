@@ -212,6 +212,7 @@ export class HttpTransport {
   async getCalibration() { return normalizeCalibration(await this.request('settings')) }
   async getDiagnostics() { return normalizeDiagnostics(await this.request('diagnostics')) }
   async updateSettings(patch) { return this.request('settings', 'PUT', settingsPatch(patch)) }
+  setMonitor(body) { return this.request('monitor', 'POST', body) }
   async updateCalibration(cal) { return this.request('calibrate', 'POST', calibrationPatch(cal)) }
   async configureWifi(cfg) { return this.request('wifi', 'POST', wifiConfigPatch(cfg)) }
   async setWifi(mode) { return this.configureWifi({mode}) }

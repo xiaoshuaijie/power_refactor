@@ -161,6 +161,7 @@ export function measureCursorRange(buffer, tA, tB) {
     result['max' + letter] = max
     result['pp' + letter] = max - min
   }
+  result.peakAbsP = Math.max(Math.abs(result.minP), Math.abs(result.maxP))
   for (let j = 1; j < points.length; j++) {
     const a = points[j - 1], b = points[j]
     const scale = (b.tsMs - a.tsMs) / 7200
@@ -357,8 +358,27 @@ export class ScopeController {
       this.nextCursor ^= 1
     }
   }
+  get timeOrigin() { return this.data.getTimeRange()?.startMs ?? 0 }
+  setMeasurement(aSec, bSec) {
+    const range = this.data.getTimeRange()
+    if (!range || ![aSec,bSec].every(Number.isFinite) || aSec < 0 || bSec <= aSec ||
+        bSec * 1000 > range.endMs - range.startMs + 0.0005) {
+      throw new RangeError('请输入 0 ≤ A < B，且 B 不超过缓存时长')
+    }
+    this.pause()
+    const a = range.startMs + aSec*1000
+    const b = Math.min(range.endMs, range.startMs + bSec*1000)
+    if (b <= a) throw new RangeError('区间过短，请增大 B')
+    this.span = b - a
+    this.end = b
+    this.cursors = [a,b]
+    this.onMeasure?.(measureCursorRange(this.data,a,b), [...this.cursors])
+    this.invalidate()
+  }
   place(index, t) {
-    this.cursors[index] = t
+    const range = this.data.getTimeRange()
+    if (!range) return
+    this.cursors[index] = clamp(t,range.startMs,range.endMs)
     this.onMeasure?.(measureCursorRange(this.data, ...this.cursors), [...this.cursors])
     this.invalidate()
   }
@@ -406,13 +426,19 @@ export class ScopeController {
     const overlay = this.layout === 'overlay'
     const lane = overlay ? plotH : plotH / 4
     const samples = downsampleMinMax(this.data, width, start, end)
+    // Use the same interpolated boundaries as A/B measurements on sparse traces.
+    if (this.cursorEnabled && this.paused) {
+      const left = this.data.interpolate(start), right = this.data.interpolate(end)
+      if (left && samples[0]?.tsMs !== start) samples.unshift(left)
+      if (right && samples.at(-1)?.tsMs !== end) samples.push(right)
+    }
     const grid = color('line', '#ffffff28')
     ctx.fillStyle = text
     const ticks = Math.max(2, Math.floor(width / 110))
     for (let j = 0; j < ticks; j++) {
       const px = j * width / ticks
       line(px, 0, px, plotH, grid)
-      ctx.fillText(((start + span * j / ticks) / 1000).toFixed(span < 1000 ? 4 : 2) + 's', px + 3, height - 5)
+      ctx.fillText(((start - this.timeOrigin + span * j / ticks) / 1000).toFixed(span < 1000 ? 4 : 2) + 's', px + 3, height - 5)
     }
     for (let j = 0; j <= 8; j++) line(0, j * plotH / 8, width, j * plotH / 8, grid)
 
@@ -461,7 +487,7 @@ export class ScopeController {
       if (t == null || t < start || t > end) return
       line(x(t), 0, x(t), plotH, stroke, [4, 2])
       ctx.fillStyle = stroke
-      ctx.fillText(label, x(t) + 3, plotH - 4)
+      ctx.fillText(label, Math.min(x(t) + 3, width - 10), plotH - 4)
     }
     marker(this.trigger.triggerTsMs, 'T', colors[3])
     if (this.cursorEnabled) this.cursors.forEach((t, i) => marker(t, i ? 'B' : 'A', accent))

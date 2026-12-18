@@ -220,6 +220,7 @@ class PowerControl
   // Sensor state.
   MeterSample latest_sample_{};
   EnergyStats latest_energy_{};
+  MonitorSession monitor_{};
   bool has_valid_sample_ = false;
   uint32_t last_valid_sample_ms_ = 0U;
   bool sensor_online_ = false;

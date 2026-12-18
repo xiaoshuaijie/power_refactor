@@ -3373,6 +3373,7 @@ function normalizeTelemetry(raw, transportSource = "usb", prevTracker = {}, now 
     energyMwh: num(m.mwh ?? m.energy_mwh),
     sampleAgeMs: num(m.age_ms ?? m.sample_age_ms),
     effectiveHz: num(m.hz ?? m.effective_hz),
+    monitor: raw.monitor,
     ...peaks,
     wifiEnabled: n.wifi_enabled ?? wifiMode !== "off",
     wifiMode,
@@ -3729,6 +3730,9 @@ var SerialTransport = class {
   async updateSettings(patch) {
     return this.request("settings", settingsPatch(patch, true));
   }
+  setMonitor(body) {
+    return this.request("monitor", body);
+  }
   async updateCalibration(cal) {
     return this.request("calibrate", calibrationPatch(cal));
   }
@@ -3999,6 +4003,9 @@ var HttpTransport = class _HttpTransport {
   async updateSettings(patch) {
     return this.request("settings", "PUT", settingsPatch(patch));
   }
+  setMonitor(body) {
+    return this.request("monitor", "POST", body);
+  }
   async updateCalibration(cal) {
     return this.request("calibrate", "POST", calibrationPatch(cal));
   }
@@ -4034,6 +4041,12 @@ function validateCalibration(cal) {
     if (!Number.isFinite(value) || Math.abs(value) > limit) errors.push(key + " \u7EDD\u5BF9\u503C\u4E0D\u80FD\u8D85\u8FC7 " + limit);
   }
   return { valid: errors.length === 0, errors };
+}
+function verifyCalibration(expected, actual) {
+  const { valid } = validateCalibration(actual);
+  if (!valid || Object.keys(expected).some((key) => Math.fround(actual[key]) !== Math.fround(expected[key]))) {
+    throw new Error("\u56DE\u8BFB\u503C\u4E0E\u9884\u671F\u4E0D\u4E00\u81F4");
+  }
 }
 function statistics(samples, key) {
   let mean = 0, m2 = 0, count = 0;
@@ -4104,6 +4117,16 @@ function loadCurrent(scenario, ms) {
 function validSettings(s) {
   return s.ovp_v > 0 && s.ovp_v <= 100 && s.uvp_v >= 0 && s.uvp_v < s.ovp_v && s.ocp_a > 0 && s.ocp_a <= 500 && s.otp_c > 0 && s.otp_c <= 150 && Number.isInteger(s.remote_lease_ms) && s.remote_lease_ms >= 200 && s.remote_lease_ms <= 6e4 && Number.isInteger(s.espnow_channel) && s.espnow_channel >= 1 && s.espnow_channel <= 14 && ["ap", "sta", "off"].includes(s.wifi_mode);
 }
+function newMonitor(limits = {}) {
+  const channel = (key) => ({ limit: limits[key] ?? null, peak: 0, count: 0, above: false });
+  return {
+    running: limits.action === "start",
+    samples: 0,
+    power: channel("power"),
+    voltage: channel("voltage"),
+    current: channel("current")
+  };
+}
 var DemoTransport = class {
   constructor({ onTelemetry, onText, scenario = "motor_burst" } = {}) {
     Object.assign(this, { onTelemetry, onText, scenario });
@@ -4134,6 +4157,7 @@ var DemoTransport = class {
     };
     this.calibration = { shunt_gain: 1, voltage_gain: 1, current_offset_a: 0, voltage_offset_v: 0 };
     this.device = {
+      monitor: newMonitor(),
       board: "pro",
       valid: true,
       ts_ms: 0,
@@ -4251,6 +4275,16 @@ var DemoTransport = class {
       http_running: ap || sta,
       espnow_ready: d.wifi !== "off" || d.pairing_active || d.remote_linked
     });
+    if (d.monitor.running && dt) {
+      const m = d.monitor;
+      m.samples++;
+      for (const [channel, value] of [[m.power, Math.abs(p)], [m.voltage, v], [m.current, Math.abs(i)]]) {
+        const over = channel.limit != null && value > channel.limit;
+        if (over && !channel.above) channel.count++;
+        channel.above = over;
+        channel.peak = Math.max(channel.peak, value);
+      }
+    }
     this.protect(dt);
     d.on_duration_ms = d.output_enabled ? d.on_duration_ms + dt : 0;
     this.status = normalizeTelemetry(d, "demo", this.tracker);
@@ -4367,6 +4401,12 @@ var DemoTransport = class {
       this.device.wifi = enabled === false || fields3.wifi_mode === "off" ? "off" : mode2;
     }
     this.settings = next;
+    this.sample(0);
+    return ok();
+  }
+  async setMonitor(body) {
+    if (body.action === "stop") this.device.monitor.running = false;
+    else this.device.monitor = newMonitor(body);
     this.sample(0);
     return ok();
   }
@@ -4617,6 +4657,7 @@ function measureCursorRange(buffer, tA, tB) {
     result["max" + letter] = max;
     result["pp" + letter] = max - min;
   }
+  result.peakAbsP = Math.max(Math.abs(result.minP), Math.abs(result.maxP));
   for (let j = 1; j < points.length; j++) {
     const a = points[j - 1], b = points[j];
     const scale = (b.tsMs - a.tsMs) / 7200;
@@ -4827,8 +4868,28 @@ var ScopeController = class {
       this.nextCursor ^= 1;
     }
   }
+  get timeOrigin() {
+    return this.data.getTimeRange()?.startMs ?? 0;
+  }
+  setMeasurement(aSec, bSec) {
+    const range = this.data.getTimeRange();
+    if (!range || ![aSec, bSec].every(Number.isFinite) || aSec < 0 || bSec <= aSec || bSec * 1e3 > range.endMs - range.startMs + 5e-4) {
+      throw new RangeError("\u8BF7\u8F93\u5165 0 \u2264 A < B\uFF0C\u4E14 B \u4E0D\u8D85\u8FC7\u7F13\u5B58\u65F6\u957F");
+    }
+    this.pause();
+    const a = range.startMs + aSec * 1e3;
+    const b = Math.min(range.endMs, range.startMs + bSec * 1e3);
+    if (b <= a) throw new RangeError("\u533A\u95F4\u8FC7\u77ED\uFF0C\u8BF7\u589E\u5927 B");
+    this.span = b - a;
+    this.end = b;
+    this.cursors = [a, b];
+    this.onMeasure?.(measureCursorRange(this.data, a, b), [...this.cursors]);
+    this.invalidate();
+  }
   place(index, t) {
-    this.cursors[index] = t;
+    const range = this.data.getTimeRange();
+    if (!range) return;
+    this.cursors[index] = clamp(t, range.startMs, range.endMs);
     this.onMeasure?.(measureCursorRange(this.data, ...this.cursors), [...this.cursors]);
     this.invalidate();
   }
@@ -4877,13 +4938,18 @@ var ScopeController = class {
     const overlay = this.layout === "overlay";
     const lane = overlay ? plotH : plotH / 4;
     const samples = downsampleMinMax(this.data, width, start, end);
+    if (this.cursorEnabled && this.paused) {
+      const left = this.data.interpolate(start), right = this.data.interpolate(end);
+      if (left && samples[0]?.tsMs !== start) samples.unshift(left);
+      if (right && samples.at(-1)?.tsMs !== end) samples.push(right);
+    }
     const grid = color("line", "#ffffff28");
     ctx.fillStyle = text;
     const ticks = Math.max(2, Math.floor(width / 110));
     for (let j = 0; j < ticks; j++) {
       const px = j * width / ticks;
       line(px, 0, px, plotH, grid);
-      ctx.fillText(((start + span * j / ticks) / 1e3).toFixed(span < 1e3 ? 4 : 2) + "s", px + 3, height - 5);
+      ctx.fillText(((start - this.timeOrigin + span * j / ticks) / 1e3).toFixed(span < 1e3 ? 4 : 2) + "s", px + 3, height - 5);
     }
     for (let j = 0; j <= 8; j++) line(0, j * plotH / 8, width, j * plotH / 8, grid);
     const refs = {
@@ -4936,7 +5002,7 @@ var ScopeController = class {
       if (t == null || t < start || t > end) return;
       line(x(t), 0, x(t), plotH, stroke, [4, 2]);
       ctx.fillStyle = stroke;
-      ctx.fillText(label, x(t) + 3, plotH - 4);
+      ctx.fillText(label, Math.min(x(t) + 3, width - 10), plotH - 4);
     };
     marker(this.trigger.triggerTsMs, "T", colors[3]);
     if (this.cursorEnabled) this.cursors.forEach((t, i) => marker(t, i ? "B" : "A", accent));
@@ -4955,6 +5021,68 @@ var ScopeController = class {
     return url;
   }
 };
+
+// src/monitor.js
+var monitorChannels = { power: ["\u529F\u7387", "W"], voltage: ["\u7535\u538B", "V"], current: ["\u7535\u6D41", "A"] };
+function mountMonitor(root, submit, report) {
+  root.innerHTML = `<h2 class="card-heading">\u672C\u6B21\u76D1\u6D4B <small class="subtle"></small></h2>
+    <div class="monitor-grid">${Object.entries(monitorChannels).map(([key, [name, unit]]) => `<div><label>${name}\u4E0A\u9650 (${unit})<input type="number" step="any" min="0" name="${key}" placeholder="\u4EC5\u8BB0\u5F55\u5CF0\u503C"></label>
+       <span>\u6700\u9AD8${name}</span><b>\u2014</b><output>\u2014</output></div>`).join("")}</div>
+    <p class="card-note">\u529F\u7387\u548C\u7535\u6D41\u53D6\u7EDD\u5BF9\u503C\u3002\u6301\u7EED\u8D85\u9650\u8BA1 1 \u6B21\uFF0C\u56DE\u843D\u540E\u518D\u8D85\u9650\u53E6\u8BA1\u3002\u4EC5\u7EDF\u8BA1\uFF0C\u4E0D\u89E6\u53D1\u5173\u65AD\u3002</p>
+    <div class="card-actions row"><button class="f-btn primary accent">\u5F00\u59CB\u8BA1\u6570</button>
+    <button class="f-btn">\u505C\u6B62\u8BA1\u6570</button><button class="f-btn">\u6E05\u7A7A\u672C\u6B21</button></div>`;
+  const [start, stop2, reset] = root.querySelectorAll("button");
+  const rows = [...root.querySelectorAll(".monitor-grid > div")].map((el) => ({
+    el,
+    input: el.querySelector("input"),
+    peak: el.querySelector("b"),
+    count: el.querySelector("output")
+  }));
+  let current2, busy = false, synced = false;
+  function render2(m, online = true) {
+    current2 = m;
+    const running = !!m?.running;
+    const locked = !online || busy || !m;
+    start.disabled = locked || running;
+    stop2.disabled = locked || !running;
+    reset.disabled = locked || running || !m?.samples;
+    root.querySelector("small").textContent = !online ? "\u672A\u8FDE\u63A5" : !m ? "\u8BF7\u5347\u7EA7\u8BBE\u5907\u56FA\u4EF6" : (running ? "\u8BA1\u6570\u4E2D" : m.samples ? "\u5DF2\u505C\u6B62" : "\u5F85\u5F00\u59CB") + " \xB7 " + m.samples + " \u4E2A\u6709\u6548\u6837\u672C";
+    for (const { el, input, peak, count } of rows) {
+      const channel = m?.[input.name], unit = monitorChannels[input.name][1];
+      input.disabled = busy || running;
+      if (m && (running || !synced)) input.value = channel.limit == null ? "" : Number(channel.limit.toPrecision(7));
+      peak.textContent = m?.samples ? channel.peak.toFixed(4) + " " + unit : "\u2014";
+      count.textContent = channel?.limit == null ? "\u672A\u8BBE\u4E0A\u9650" : "\u8D85\u8FC7 " + Number(channel.limit.toPrecision(7)) + " " + unit + " \xB7 " + channel.count + " \u6B21";
+      el.classList.toggle("above", running && !!channel?.above);
+    }
+    synced = !!m;
+  }
+  async function send(action2) {
+    const body = { action: action2 };
+    if (action2 === "start") {
+      for (const { input } of rows) {
+        if (!input.reportValidity()) return;
+        if (input.value !== "") body[input.name] = input.valueAsNumber;
+      }
+    }
+    if (action2 !== "stop" && current2?.samples && !window.confirm(action2 === "start" ? "\u5F00\u59CB\u65B0\u4E00\u8F6E\u8BA1\u6570\u4F1A\u66FF\u6362\u4E0A\u6B21\u76D1\u6D4B\u7ED3\u679C\uFF0C\u7EE7\u7EED\u5417\uFF1F" : "\u6E05\u7A7A\u672C\u6B21\u76D1\u6D4B\u7ED3\u679C\uFF1F\u7D2F\u8BA1\u7535\u80FD\u4FDD\u6301\u4E0D\u53D8\u3002")) return;
+    busy = true;
+    render2(current2);
+    try {
+      await submit(body);
+    } catch (error) {
+      report(error);
+    } finally {
+      busy = false;
+      render2(current2);
+    }
+  }
+  start.onclick = () => send("start");
+  stop2.onclick = () => send("stop");
+  reset.onclick = () => send("reset");
+  render2(null, false);
+  return render2;
+}
 
 // node_modules/esptool-js/lib/types/error.js
 var ESPError = class extends Error {
@@ -13714,6 +13842,7 @@ function overview() {
       <div class="metric-number">${readout(key)}<small>${unit}</small></div>
       <div class="metric-foot">${readout(sub)}<canvas class="metric-spark" aria-hidden="true"></canvas></div>
     </article>`).join("")}</div>
+    <section id="monitor" class="f-card"></section>
     <section class="hw-strip glass" aria-label="\u786C\u4EF6\u4E0E\u8FD0\u884C\u6458\u8981">
       ${cells({
     hardware: "\u677F\u578B\u4E0E\u4F20\u611F\u5668",
@@ -13873,11 +14002,12 @@ function control() {
     </section>`;
 }
 var measures = {
-  dtSec: "\u0394t \xB7 s",
-  avgV: "\u5747\u538B \xB7 V",
-  avgI: "\u5747\u6D41 \xB7 A",
-  avgP: "\u5747\u529F \xB7 W",
-  maxP: "\u5CF0\u503C \xB7 W",
+  dtSec: "\u533A\u95F4\u65F6\u957F \xB7 s",
+  sampleCount: "\u91C7\u6837\u70B9\u6570",
+  avgV: "\u5E73\u5747\u7535\u538B \xB7 V",
+  avgI: "\u5E73\u5747\u7535\u6D41 \xB7 A",
+  avgP: "\u5E73\u5747\u529F\u7387 \xB7 W",
+  peakAbsP: "\u529F\u7387\u7EDD\u5BF9\u5CF0\u503C \xB7 W",
   ppV: "Vpp \xB7 V",
   ppI: "Ipp \xB7 A",
   ppP: "Ppp \xB7 W",
@@ -13891,11 +14021,14 @@ function scopeView() {
     <div class="seg"><button data-layout="split" aria-pressed="true">\u56DB\u901A\u9053\u5206\u5C4F</button>
       <button data-layout="overlay">\u540C\u5C4F\u53E0\u52A0</button></div>
     <select id="fourth" aria-label="\u7B2C\u56DB\u901A\u9053"><option value="dieTempC">\u82AF\u7247\u7ED3\u6E29 \xB0C</option><option value="energyMwh">\u7D2F\u8BA1\u7535\u80FD mWh</option></select>
-    <div class="seg">${["5s", "10s", "30s", "60s", "5m", "all"].map((k) => `<button data-base="${k}" aria-pressed="${k === "10s"}">${k === "all" ? "\u5168\u90E8" : k}</button>`).join("")}</div>
+    <span>\u6A2A\u8F74\u663E\u793A\u65F6\u957F</span>
+    <div class="seg" aria-label="\u6CE2\u5F62\u6A2A\u8F74\u663E\u793A\u65F6\u957F">${Object.entries({ "5s": "5 \u79D2", "10s": "10 \u79D2", "30s": "30 \u79D2", "60s": "1 \u5206\u949F", "5m": "5 \u5206\u949F", all: "\u5168\u90E8\u7F13\u5B58" }).map(([k, label]) => `<button data-base="${k}" aria-pressed="${k === "10s"}">${label}</button>`).join("")}</div>
     ${button("pause", "\u6682\u505C") + button("follow", "\u5B9E\u65F6\u8DDF\u968F") + button("empty", "\u6E05\u7A7A\u7F13\u51B2")}
     <label><input type="checkbox" id="refs"> \u4FDD\u62A4\u9608\u503C</label>
-    <label><input type="checkbox" id="cursors"> A/B \u6D4B\u91CF</label>
+    <label><input type="checkbox" id="cursors"> \u624B\u52A8 A/B \u6D4B\u91CF</label>
   </div>
+  <div class="toolbar subtle">\u672C\u6B21\u6700\u9AD8\u529F\u7387 ${readout("sessionPeak")} <button class="f-btn" data-go="overview">\u8BBE\u7F6E\u4E0A\u9650\u4E0E\u8BA1\u6570</button>
+    <span>\u663E\u793A\u65F6\u957F\u53EA\u6539\u53D8\u53EF\u89C1\u6CE2\u5F62\uFF0C\u4E0D\u5F71\u54CD\u91C7\u6837\u548C\u8BA1\u6570\u3002\u5168\u90E8\u7F13\u5B58\u663E\u793A\u5F53\u524D\u4FDD\u7559\u7684\u6240\u6709\u91C7\u6837\u70B9\u3002</span></div>
   <div class="trigger-bar glass">${icon("trigger")} \u8FB9\u6CBF\u89E6\u53D1
     <select id="trigger-mode" aria-label="\u89E6\u53D1\u6A21\u5F0F"><option value="off">\u5173\u95ED</option><option value="normal">\u5E38\u89C4</option><option value="single">\u5355\u6B21\u9501\u5B58</option></select>
     <select id="trigger-channel" aria-label="\u89E6\u53D1\u901A\u9053"><option value="voltageV">\u7535\u538B V</option><option value="currentA" selected>\u7535\u6D41 A</option><option value="powerW">\u529F\u7387 W</option></select>
@@ -13904,6 +14037,15 @@ function scopeView() {
     ${button("rearm", "\u91CD\u65B0\u6B66\u88C5 Rearm")}<span id="trigger-lamp" class="pill"></span>
   </div>
   <div class="confirm-bar" id="replay" hidden><span></span>${button("exit-replay", "\u9000\u51FA\u56DE\u653E")}</div>
+  <section class="f-card" id="measure" hidden>${heading("cursors", "A/B \u533A\u95F4\u6D4B\u91CF", '<span class="subtle" id="ab"></span>')}
+    <div class="trigger-bar">
+      <label>A \u8D77\u70B9\uFF08\u79D2\uFF09<input type="number" min="0" step="any" id="ab-start"></label>
+      <label>B \u7EC8\u70B9\uFF08\u79D2\uFF09<input type="number" min="0" step="any" id="ab-end"></label>
+      ${button("measure-apply", "\u8BA1\u7B97\u533A\u95F4", "primary") + button("measure-window", "\u4F7F\u7528\u53EF\u89C1\u533A\u95F4")}
+    </div>
+    <p class="card-note">\u4EE5\u7F13\u5B58\u9996\u4E2A\u91C7\u6837\u70B9\u4E3A 0 \u79D2\u3002\u6D4B\u91CF\u65F6\u51BB\u7ED3\u753B\u9762\uFF0C\u540E\u53F0\u7EE7\u7EED\u91C7\u6837\u3002\u4E5F\u53EF\u70B9\u51FB\u6CE2\u5F62\u653E\u7F6E A\u3001B\uFF0C\u62D6\u52A8\u8C03\u6574\u3002</p>
+    <div class="cursor-readings">${Object.entries(measures).map(([key, title]) => `<div>${title}<br><strong id="m-${key}">\u2014</strong></div>`).join("")}</div>
+  </section>
   <section class="f-card">
     <div class="card-heading"><span class="chart-legend" id="scope-legend">
       ${["\u7535\u538B V", "\u7535\u6D41 A", "\u529F\u7387 W", "\u7ED3\u6E29 \xB0C"].map((t, i) => `<span data-channel="${["voltage", "current", "power", "temperature"][i]}"><i></i><b>${t}</b></span>`).join("")}</span>
@@ -13911,9 +14053,6 @@ function scopeView() {
     <div class="scope-canvas"><canvas aria-label="\u56DB\u901A\u9053\u793A\u6CE2\u5668"></canvas>
       <span class="chart-empty">\u8FDE\u63A5\u8BBE\u5907\u6216\u62D6\u5165 CSV / JSON</span><output class="scope-hud" hidden></output></div>
     <div class="card-actions">${button("csv", "\u5BFC\u51FA CSV") + button("json", "\u4F1A\u8BDD JSON") + button("png", "\u9AD8\u6E05 PNG") + button("import-scope", icon("upload") + "\u5BFC\u5165\u56DE\u653E")}<input id="session" type="file" accept=".csv,.json" hidden></div>
-  </section>
-  <section class="f-card" id="measure" hidden>${heading("cursors", "A/B \u533A\u95F4\u6D4B\u91CF", '<span class="subtle" id="ab"></span>')}
-    <div class="cursor-readings">${Object.entries(measures).map(([key, title]) => `<div>${title}<br><strong id="m-${key}">\u2014</strong></div>`).join("")}</div>
   </section>`;
 }
 var action = (key) => $('[data-do="' + key + '"]');
@@ -13926,10 +14065,16 @@ function setupScope(app, ScopeController2, actions) {
   const extrema = () => history ? replayEnvelope : !!envelope;
   const paused = () => envelope && !history ? frozen : scope.paused;
   function measure(result, cursors) {
-    put($("#ab"), cursors.map((t, i) => (i ? "B " : "A ") + format(t, 1) + " ms").join(" \xB7 ") + " \xB7 \u70B9\u51FB\u653E\u7F6E\uFF0C\u62D6\u52A8\u8C03\u6574");
+    const range = scope.data.getTimeRange();
+    const duration = range ? (range.endMs - range.startMs) / 1e3 : 0;
+    put($("#ab"), duration > 0 ? "\u53EF\u8F93\u5165 0 \u2013 " + format(duration, 3) + " \u79D2" : "\u8BF7\u5148\u91C7\u96C6\u81F3\u5C11\u4E24\u4E2A\u4E0D\u540C\u65F6\u95F4\u7684\u6837\u672C");
+    cursors.forEach((t, i) => {
+      const input2 = i ? $("#ab-end") : $("#ab-start");
+      input2.value = range && t != null ? +format((t - range.startMs) / 1e3, 6) : "";
+    });
     for (const key in measures) {
       const unavailable = extrema() && /^(avg|delta)/.test(key);
-      put($("#m-" + key), unavailable ? "\u2014" : format(result?.[key], 5));
+      put($("#m-" + key), unavailable ? "\u2014" : format(result?.[key], key === "sampleCount" ? 0 : 5));
     }
   }
   const scope = new ScopeController2(canvas, {
@@ -13937,7 +14082,7 @@ function setupScope(app, ScopeController2, actions) {
     onMeasure: measure,
     onHover: (p) => {
       hud.hidden = !p;
-      if (p) put(hud, `${format(p.tsMs / 1e3)} s  ${format(p.voltageV)} V  ${format(p.currentA)} A  ${format(p.powerW)} W  ` + (extrema() ? "" : scope.fourth === "dieTempC" ? format(p.dieTempC, 2) + " \xB0C" : format(p.energyMwh) + " mWh"));
+      if (p) put(hud, `${format((p.tsMs - scope.timeOrigin) / 1e3)} s  ${format(p.voltageV)} V  ${format(p.currentA)} A  ${format(p.powerW)} W  ` + (extrema() ? "" : scope.fourth === "dieTempC" ? format(p.dieTempC, 2) + " \xB0C" : format(p.energyMwh) + " mWh"));
     },
     onTrigger: update,
     onPause: () => update()
@@ -13965,6 +14110,8 @@ function setupScope(app, ScopeController2, actions) {
     scope.invalidate();
   }
   function clearCursors() {
+    scope.cursorEnabled = $("#cursors").checked = false;
+    $("#measure").hidden = true;
     scope.cursors = [null, null];
     scope.nextCursor = 0;
     measure(null, scope.cursors);
@@ -13974,10 +14121,36 @@ function setupScope(app, ScopeController2, actions) {
     scope.setSettings($("#refs").checked ? app.settings : {});
   }
   $("#refs").onchange = refs;
+  function measureWindow() {
+    const range = scope.data.getTimeRange();
+    if (!range || range.endMs <= range.startMs) throw new Error("\u8BF7\u5148\u91C7\u96C6\u81F3\u5C11\u4E24\u4E2A\u4E0D\u540C\u65F6\u95F4\u7684\u6837\u672C");
+    if (!history) envelope ? freezeEnvelope() : scope.pause();
+    const { start, end } = scope.window();
+    scope.place(0, Math.max(start, range.startMs));
+    scope.place(1, end);
+  }
+  $("#measure").oninput = () => {
+    for (const key in measures) put($("#m-" + key), "\u2014");
+  };
+  actions["measure-window"] = measureWindow;
+  actions["measure-apply"] = () => {
+    scope.setMeasurement($("#ab-start").valueAsNumber, $("#ab-end").valueAsNumber);
+    base = null;
+    update();
+  };
   $("#cursors").onchange = (e) => {
+    if (e.target.checked) {
+      try {
+        measureWindow();
+      } catch (error) {
+        e.target.checked = false;
+        app.fail(error);
+      }
+    }
     scope.cursorEnabled = e.target.checked;
     $("#measure").hidden = !scope.cursorEnabled;
-    clearCursors();
+    if (!scope.cursorEnabled) clearCursors();
+    scope.invalidate();
   };
   function layout(next) {
     scope.setLayout(next, $("#fourth").value);
@@ -14204,7 +14377,7 @@ function setupControl(app, actions, wave) {
   });
   return form;
 }
-var wifiModes = { off: "\u5173\u95ED Wi-Fi (OFF)", ap: "\u5F00\u542F\u70ED\u70B9 (AP)", sta: "\u8FDE\u63A5\u8DEF\u7531 (STA)" };
+var wifiModes = { off: "\u5173\u95ED Wi-Fi (OFF)", ap: "\u5F00\u542F\u70ED\u70B9 (AP)", sta: "\u8FDE\u63A5\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668 (STA)" };
 var remoteTypes = { portable: "\u4FBF\u643A\u6309\u952E", estop: "\u5E38\u5728\u7EBF\u6025\u505C" };
 var usableIp = (p) => p?.ip && p.ip !== "0.0.0.0" ? p.ip : "";
 function wireless() {
@@ -14220,11 +14393,11 @@ function wireless() {
       <form id="wifi-credentials" autocomplete="off">
         <fieldset disabled>
         <legend>\u7F51\u7EDC\u51ED\u636E</legend>
-        <p class="card-note">\u540D\u79F0\u6700\u591A 32 \u5B57\u8282\uFF0C\u5BC6\u7801\u4E3A 8\u201364 \u5B57\u8282\u3002\u7559\u7A7A\u4FDD\u7559\u539F\u5BC6\u7801\u3002</p>
+        <p class="card-note">\u8FDE\u63A5\u624B\u673A\u70ED\u70B9\u8BF7\u586B\u5199 STA\uFF0C\u4FDD\u5B58\u540E\u70B9\u51FB\u300C\u8FDE\u63A5\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668\u300D\u3002\u540D\u79F0\u6700\u591A 32 \u5B57\u8282\uFF0C\u5BC6\u7801 8\u201364 \u5B57\u8282\uFF0C\u7559\u7A7A\u4FDD\u7559\u539F\u5BC6\u7801\u3002</p>
         ${["ap", "sta"].map((key, i) => `<div class="parameter-grid">
-          <label class="parameter-field"><span>${i ? "STA \u8DEF\u7531\u540D\u79F0" : "AP \u70ED\u70B9\u540D\u79F0"}</span>
+          <label class="parameter-field"><span>${i ? "\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668\u540D\u79F0 (STA)" : "\u677F\u5B50\u81EA\u5EFA\u70ED\u70B9\u540D\u79F0 (AP)"}</span>
             <input name="${key}_ssid" spellcheck="false" autocapitalize="none"></label>
-          <label class="parameter-field"><span>${i ? "STA \u8DEF\u7531\u5BC6\u7801" : "AP \u5BC6\u7801"}</span>
+          <label class="parameter-field"><span>${i ? "\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668\u5BC6\u7801 (STA)" : "\u677F\u5B50\u81EA\u5EFA\u70ED\u70B9\u5BC6\u7801 (AP)"}</span>
             <input name="${key}_pass" type="password" autocomplete="new-password"></label>
           <label class="clear-pass"><input name="clear_${key}_pass" type="checkbox">
             \u6E05\u9664 ${key.toUpperCase()} \u5BC6\u7801${i ? "" : "\uFF08\u6539\u4E3A\u5F00\u653E\uFF09"}</label>
@@ -14333,7 +14506,7 @@ function setupWireless(app, actions) {
     const ip2 = usableIp(p);
     copy.hidden = !ip2;
     hint.hidden = !(ip2 && p.transportSource === "usb" && p.wifiEnabled);
-    if (!hint.hidden) put(hint, ip2 + " \xB7 \u53EF\u5728\u672C\u5730 HTTP \u5DE5\u4F5C\u53F0\u4F7F\u7528\u6B64 IP \u8FDE\u63A5");
+    if (!hint.hidden) put(hint, "\u624B\u673A\u548C\u7535\u8111\u8FDE\u63A5\u540C\u4E00\u7F51\u7EDC\u540E\uFF0C\u6253\u5F00 http://" + ip2 + "/");
     const lease = p?.remoteLeaseActive || p?.remoteMode === "estop";
     const timeout = app.settings.remote_lease_ms;
     progress.hidden = !p || !(timeout > 0);
@@ -14526,10 +14699,24 @@ function setupCalibration(app, actions) {
   }
   async function write(link, cal, message, title) {
     if (!await app.confirm(message, title) || link !== app.link) return;
-    await link.updateCalibration(cal);
-    if (link !== app.link) return;
-    await read(link);
-    if (link === app.link) app.notify("\u5DF2\u5199\u5165\u5E76\u91CD\u65B0\u8BFB\u53D6\u6821\u51C6\u53C2\u6570");
+    const fields3 = Object.fromEntries(Object.entries(cal).filter(([key, v]) => Math.fround(v) !== Math.fround(app.calibration[key])));
+    if (!Object.keys(fields3).length) return app.notify("\u6821\u51C6\u53C2\u6570\u6CA1\u6709\u53D8\u5316");
+    try {
+      await link.updateCalibration(fields3);
+      if (link !== app.link) return;
+      const actual = await link.getCalibration();
+      if (link !== app.link) return;
+      verifyCalibration(cal, actual);
+      app.calibration = actual;
+      reset();
+      app.refresh();
+      app.notify("\u6821\u51C6\u5DF2\u5199\u5165\uFF0C\u56DB\u9879\u53C2\u6570\u56DE\u8BFB\u4E00\u81F4");
+    } catch (e) {
+      if (link !== app.link) return;
+      const message2 = "\u6821\u51C6\u672A\u786E\u8BA4\uFF0C\u5DF2\u4FDD\u7559\u8F93\u5165\u3002\u8BF7\u5148\u8BFB\u53D6\u6821\u51C6\u6838\u5BF9\u8BBE\u5907\u503C\u3002" + e.message;
+      put($("#cal-error"), message2);
+      throw new Error(message2);
+    }
   }
   Object.assign(actions, {
     "read-cal": read,
@@ -14808,6 +14995,7 @@ function telemetry(p, settings2, calibration) {
   const remote = [remoteTypes[p.remoteMode], p.remoteLinked ? "\u5728\u7EBF" : p.remotePaired ? "\u5DF2\u914D\u5BF9 \xB7 \u79BB\u7EBF" : "\u672A\u914D\u5BF9"];
   if (p.remoteLeaseActive) remote.push("\u79DF\u7EA6 " + format(p.remoteLeaseRemainingMs / 1e3, 1) + " s");
   const values = {
+    sessionPeak: p.monitor?.samples ? format(p.monitor.power.peak, 4) + " W" : "\u2014",
     state: p.state,
     output: p.outputEnabled ? "\u5DF2\u5F00\u901A" : "\u5DF2\u5173\u65AD",
     source: p.source,
@@ -14842,7 +15030,7 @@ function telemetry(p, settings2, calibration) {
     values.measuredV = values.voltageV + " V";
     values.measuredI = values.currentA + " A";
   }
-  for (const [, , unit, , , key] of metrics.slice(0, 3)) values[key] = "\u5CF0\u503C " + format(p[key]) + " " + unit;
+  for (const [, , unit, , , key] of metrics.slice(0, 3)) values[key] = "\u7D2F\u8BA1\u5CF0\u503C " + format(p[key]) + " " + unit;
   if (p.state === "FAULT_LATCHED") {
     const unit = { OVER_CURRENT: " A", OVER_VOLTAGE: " V", UNDER_VOLTAGE: " V", OVER_TEMP_DIE: " \xB0C", OVER_TEMP_EXT: " \xB0C" }[p.fault] || "";
     values.faultPeak = format(p.faultPeak) + unit;
@@ -14865,6 +15053,11 @@ function mountPages(app, ScopeController2) {
     content.append(page);
     readings[id] = page.querySelectorAll("[data-read]");
   }
+  const renderMonitor = mountMonitor($("#monitor"), async (body) => {
+    const link = app.link;
+    await link.setMonitor(body);
+    if (link === app.link) await link.getStatus();
+  }, app.fail);
   const drawOverview = overviewRenderer(app);
   const wave = setupScope(app, ScopeController2, actions);
   const protection = setupControl(app, actions, wave);
@@ -14895,7 +15088,7 @@ function mountPages(app, ScopeController2) {
       if (key === "mute") put(el, app.settings.buzzer_mute ?? app.latest?.buzzerMuted ? "\u6062\u590D\u8702\u9E23\u5668" : "\u8702\u9E23\u5668\u9759\u97F3");
       if (key === "send") disabled ||= !serial;
       if (key.startsWith("wifi-")) disabled ||= configuring;
-      if (["zero", "apply-cal", "reset-cal", "read-cal", "gain-current", "gain-voltage"].includes(key)) disabled ||= cal.sampling;
+      if (["zero", "apply-cal", "reset-cal", "read-cal", "gain-current", "gain-voltage"].includes(key)) disabled ||= cal.sampling || ["apply-cal", "read-cal", "reset-cal"].some((k) => pending2.has(k));
       if (el.disabled !== disabled) el.disabled = disabled;
     }
   }
@@ -14941,6 +15134,7 @@ function mountPages(app, ScopeController2) {
   }
   function disconnected() {
     cal.cancelZero();
+    renderMonitor(null, false);
     radio.reset();
     wave.waveform([], null);
     pending2.clear();
@@ -14957,6 +15151,7 @@ function mountPages(app, ScopeController2) {
       wasSampling = cal.sampling;
       buttons();
     }
+    if (page === "overview") renderMonitor(point?.monitor, app.online);
     if (!readings[page]?.length) return;
     const values = telemetry(point, app.settings, app.calibration);
     if (page === "wireless") Object.assign(values, radio.render(point));

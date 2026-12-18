@@ -139,7 +139,7 @@ void CheckFields(const char* out, const char* section,
 }
 
 template <typename Format>
-void CheckLimits(Format format, char (&out)[1536])
+void CheckLimits(Format format, char (&out)[2048])
 {
   const size_t n = format(out, sizeof(out));
   EXPECT_TRUE(n > 0 && n < sizeof(out));
@@ -157,7 +157,7 @@ void CheckLimits(Format format, char (&out)[1536])
 
 void TestHttpContracts()
 {
-  char out[1536] = {};
+  char out[2048] = {};
   PowerSnapshot snap{};
   snap.sample.source = SensorType::INA226;
   snap.sample.shunt_voltage_v = 0.012345f;
@@ -175,7 +175,8 @@ void TestHttpContracts()
   const auto status = [&](char* buf, size_t cap)
   { return FormatHttpStatusJson(snap, net, DisplayRotation::DEG_270, buf, cap); };
   CheckLimits(status, out);
-  CheckFields(out, nullptr, {"version", "board", "power", "meter", "net", "rotation"});
+  CheckFields(out, nullptr,
+              {"version", "board", "power", "meter", "net", "rotation", "monitor"});
   CheckFields(out, "power",
               {"state", "output_enabled", "enable_epoch", "last_source", "fault",
                "fault_code", "fault_peak", "fault_threshold", "condition_cleared",
@@ -257,7 +258,7 @@ void TestDiagnostics()
 {
   DisplayStats d{true, 2, 3, 25.5f, 40, 81, 1,  -2,
                  32,   5, 6, 7,     8,  9,  10, {11, 12, 13, 14}};
-  char out[1536] = {};
+  char out[2048] = {};
   for (bool usb : {true, false})
   {
     CheckLimits(
@@ -381,6 +382,23 @@ void TestDeferredConfig()
   EXPECT_EQ(f.settings.wifi_mode, WifiMode::STA);
 }
 
+void TestMonitorAndCalibration()
+{
+  ControlCommand cmd{};
+  const char start[] = R"({"action":"start","power":100,"current":0})";
+  EXPECT_TRUE(ParseMonitor(start, sizeof(start) - 1, cmd));
+  EXPECT_EQ(cmd.type, CommandType::MONITOR_START);
+  EXPECT_EQ(cmd.limits.power, 100.f);
+  EXPECT_EQ(cmd.limits.voltage, -1.f);
+  EXPECT_EQ(cmd.limits.current, 0.f);
+  const char bad[] = R"({"action":"start","voltage":-1})";
+  EXPECT_FALSE(ParseMonitor(bad, sizeof(bad) - 1, cmd));
+  ParsedCommand cal{};
+  const char partial[] = R"({"shunt_gain":1,"voltage_gain":"bad"})";
+  ParseCalibration(partial, sizeof(partial) - 1, cal);
+  EXPECT_EQ(cal.kind, ParsedCmdKind::INVALID);
+}
+
 void TestWifiAndHttpResults()
 {
   Facade f;
@@ -412,6 +430,7 @@ int main()
   RUN_TEST(TestDiagnostics);
   RUN_TEST(TestActionsAndForget);
   RUN_TEST(TestDeferredConfig);
+  RUN_TEST(TestMonitorAndCalibration);
   RUN_TEST(TestWifiAndHttpResults);
   return test_harness::Finish("comms_contract");
 }

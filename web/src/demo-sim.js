@@ -38,6 +38,12 @@ function validSettings(s) {
     ['ap', 'sta', 'off'].includes(s.wifi_mode)
 }
 
+function newMonitor(limits = {}) {
+  const channel = key => ({limit:limits[key] ?? null, peak:0, count:0, above:false})
+  return {running:limits.action === 'start', samples:0, power:channel('power'),
+    voltage:channel('voltage'), current:channel('current')}
+}
+
 export class DemoTransport {
   constructor({onTelemetry, onText, scenario = 'motor_burst'} = {}) {
     Object.assign(this, {onTelemetry, onText, scenario})
@@ -51,6 +57,7 @@ export class DemoTransport {
     }
     this.calibration = {shunt_gain: 1, voltage_gain: 1, current_offset_a: 0, voltage_offset_v: 0}
     this.device = {
+      monitor: newMonitor(),
       board: 'pro', valid: true, ts_ms: 0, seq: 0, hz: 50, die_temp_c: 26, mah: 0, mwh: 0,
       state: 'ON', output_enabled: true, enable_epoch: 1, source: 'local_ui', fault: 'NONE',
       sensor: 'INA228', sensor_online: true, poll_hz: 500, valid_samples: 1,
@@ -121,6 +128,16 @@ export class DemoTransport {
       rotation: s.rotation, channel: s.espnow_channel, ip: ap ? '192.168.4.1' : sta ? '192.168.1.42' : '',
       ssid: ap ? s.ap_ssid : sta ? s.sta_ssid : '', rssi: sta ? -48 : 0, sta_clients: ap ? 1 : 0,
       ap_running: ap, http_running: ap || sta, espnow_ready: d.wifi !== 'off' || d.pairing_active || d.remote_linked})
+    if (d.monitor.running && dt) {
+      const m = d.monitor
+      m.samples++
+      for (const [channel,value] of [[m.power,Math.abs(p)], [m.voltage,v], [m.current,Math.abs(i)]]) {
+        const over = channel.limit != null && value > channel.limit
+        if (over && !channel.above) channel.count++
+        channel.above = over
+        channel.peak = Math.max(channel.peak,value)
+      }
+    }
     this.protect(dt)
     d.on_duration_ms = d.output_enabled ? d.on_duration_ms + dt : 0
     this.status = normalizeTelemetry(d, 'demo', this.tracker)
@@ -209,6 +226,12 @@ export class DemoTransport {
       this.device.wifi = enabled === false || fields.wifi_mode === 'off' ? 'off' : mode
     }
     this.settings = next
+    this.sample(0)
+    return ok()
+  }
+  async setMonitor(body) {
+    if (body.action === 'stop') this.device.monitor.running = false
+    else this.device.monitor = newMonitor(body)
     this.sample(0)
     return ok()
   }

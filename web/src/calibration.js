@@ -13,6 +13,13 @@ export function validateCalibration(cal) {
   return {valid: errors.length === 0, errors}
 }
 
+export function verifyCalibration(expected, actual) {
+  const {valid} = validateCalibration(actual)
+  if (!valid || Object.keys(expected).some(key => Math.fround(actual[key]) !== Math.fround(expected[key]))) {
+    throw new Error('回读值与预期不一致')
+  }
+}
+
 // Welford's algorithm, population standard deviation of the measured window.
 function statistics(samples, key) {
   let mean = 0, m2 = 0, count = 0

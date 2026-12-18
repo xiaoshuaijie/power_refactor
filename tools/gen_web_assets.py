@@ -46,6 +46,15 @@ button:disabled{opacity:.5;cursor:default}
 #note:empty{display:none}
 #lcd{display:grid;grid-template-columns:repeat(3,1fr)}
 #limits label:last-child{grid-column:span 2}
+.monitor-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.monitor-grid input{padding:6px;margin:6px 0 12px}
+.monitor-grid .above output{color:var(--red)}
+.monitor-grid b{color:var(--mint)}
+@media(max-width:460px){
+.monitor-grid{grid-template-columns:100%}
+.monitor-grid>div{display:grid;grid-template-columns:44% auto;gap:0 12px}
+.monitor-grid label{grid-row:span 3}
+}
 canvas{width:100%;height:235px;display:block;background:#0b121c;border-radius:8px}
 p{margin:10px 0}
 footer{text-align:center;padding:22px}
@@ -67,7 +76,7 @@ footer{text-align:center;padding:22px}
 <div>电压 V<b id="v">—</b></div><div>电流 A<b id="i">—</b></div><div>功率 W<b id="w">—</b></div>
 </div>
 <div class="grid three">
-<div>电能 mWh<b id="energy">—</b></div><div>电量 mAh<b id="charge">—</b></div>
+<div>累计峰值 W<b id="peak">—</b></div><div>电能 mWh<b id="energy">—</b></div><div>电量 mAh<b id="charge">—</b></div>
 <div>开通时长 s<b id="time">—</b></div><div>分流 mV<b id="shunt">—</b></div>
 <div>采样 Hz<b id="rate">—</b></div><div id="temp" hidden>结温 °C<b id="die">—</b></div>
 </div>
@@ -78,6 +87,7 @@ footer{text-align:center;padding:22px}
 </div>
 <p id="fault"></p>
 </section>
+<section id="monitor"></section>
 <section>
 <h2>波形监控 <small id="span"></small></h2>
 <canvas id="wave" aria-label="功率和电流的最小值与最大值"></canvas>
@@ -103,13 +113,13 @@ footer{text-align:center;padding:22px}
 <div id="net"></div>
 <p>留空保持不变。切换网络后可能需要重新连接。</p>
 <div class="grid" id="wifi">
-<label>AP SSID<input id="ap_ssid" autocapitalize="none"></label>
+<label>板子自建热点名称 (AP)<input id="ap_ssid" autocapitalize="none"></label>
 <label>AP 密码<input id="ap_pass" type="password" autocomplete="new-password"></label>
-<label>STA SSID<input id="sta_ssid" autocapitalize="none"></label>
+<label>手机热点名称 (STA)<input id="sta_ssid" autocapitalize="none"></label>
 <label>STA 密码<input id="sta_pass" type="password" autocomplete="new-password"></label>
 </div>
 <div class="row">
-<button data-mode="ap">应用 AP</button><button data-mode="sta">应用 STA</button><button data-mode="off">关闭 OFF</button>
+<button data-mode="ap">应用 AP</button><button data-mode="sta">连接手机热点 (STA)</button><button data-mode="off">关闭 OFF</button>
 </div>
 </section>
 <section>
@@ -145,8 +155,14 @@ async function api(path,method='GET',body) {
   } finally { clearTimeout(timer) }
 }
 
+/* monitor-module */
+const renderMonitor = mountMonitor($('monitor'),async body=>{
+  await api('monitor','POST',body)
+  statusView(await api('status'))
+},e=>show('note','计数操作失败 · '+e.message))
 let muted
-function statusView({board,power:p,meter:m,net:n}) {
+function statusView({board,power:p,meter:m,net:n,monitor}) {
+  renderMonitor(monitor)
   show('link',m.valid?'实时':'采样无效')
   $('link').className=m.valid?'':'warn'
   show('board',board+' · '+m.sensor+(p.sensor_online?'':' 离线'))
@@ -159,6 +175,7 @@ function statusView({board,power:p,meter:m,net:n}) {
   show('v',m.valid?m.bus_voltage_v?.toFixed(4):null)
   show('i',m.valid?m.current_a?.toFixed(4):null)
   show('w',m.valid?m.power_w?.toFixed(3):null)
+  show('peak',m.peak_p)
   show('energy',m.energy_mwh)
   show('charge',m.charge_mah)
   show('rate',m.effective_hz)
@@ -221,6 +238,7 @@ async function poll(path,view,fail,delay) {
   setTimeout(()=>poll(path,view,fail,delay),delay)
 }
 poll('status',statusView,()=>{
+  renderMonitor(null,false)
   show('link','连接中断 · 数据已过期')
   $('link').className='warn'
   $('on').disabled=$('mute').disabled=true
@@ -332,7 +350,8 @@ def main():
     parser.add_argument("--check", action="store_true", help="fail if header differs")
     parser.add_argument("--dump-html", type=Path, help="also write the uncompressed page")
     args = parser.parse_args()
-    html_bytes = HTML.encode("utf-8")
+    monitor = (Path(__file__).resolve().parents[1] / "web/src/monitor.js").read_text(encoding="utf-8")
+    html_bytes = HTML.replace("/* monitor-module */", monitor.replace("export ", "")).encode("utf-8")
     gz = gzip.compress(html_bytes, compresslevel=9, mtime=0)
     # Python 3.11/3.12 delegate the OS byte to zlib. Use gzip's portable value.
     gz = gz[:9] + b"\xff" + gz[10:]

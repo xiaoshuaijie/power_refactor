@@ -179,7 +179,12 @@ bool SettingsStore::UpdateAndScheduleSave(const SettingsData& next, uint32_t now
       std::strcmp(current_.wifi_ap_pass, last_persisted_.wifi_ap_pass) != 0 ||
       std::strcmp(current_.wifi_sta_ssid, last_persisted_.wifi_sta_ssid) != 0 ||
       std::strcmp(current_.wifi_sta_pass, last_persisted_.wifi_sta_pass) != 0;
-  if (!has_persisted_ || wifi_changed || config_.min_save_interval_ms == 0U ||
+  // A successful calibration acknowledgement must survive an immediate USB reset.
+  const bool calibration_changed =
+      std::memcmp(&current_.calibration, &last_persisted_.calibration,
+                  sizeof(CalibrationData)) != 0;
+  if (!has_persisted_ || wifi_changed || calibration_changed ||
+      config_.min_save_interval_ms == 0U ||
       (now_ms - last_save_ms_) >= config_.min_save_interval_ms)
   {
     return CommitNow(now_ms);

@@ -111,6 +111,9 @@ enum class CommandType : uint8_t
   RESET_ENERGY = 8,         ///< 清零电量与峰值统计 / Reset energy and peak statistics
   UPDATE_CALIBRATION = 9,   ///< 更新传感器运行时校准 / Update runtime calibration
   APPLY_SETTINGS = 10,  ///< 整组控制策略 / Apply the complete control policy in one step.
+  MONITOR_START = 11,
+  MONITOR_STOP = 12,
+  MONITOR_RESET = 13,
 };
 
 /// @brief 控制指令执行结果 / Authoritative command execution result.
@@ -636,6 +639,37 @@ struct NetStatus
   RemoteStatus remote{};
 };
 
+// Negative limits disable just that channel. The control task owns the session.
+struct MonitorLimits
+{
+  float power = -1.f;
+  float voltage = -1.f;
+  float current = -1.f;
+};
+
+struct MonitorChannel
+{
+  float peak = 0.f;
+  uint32_t count = 0;
+  bool above = false;
+
+  void Observe(float value, float limit)
+  {
+    if (value > peak) peak = value;
+    const bool over = limit >= 0.f && value > limit;
+    if (over && !above) ++count;
+    above = over;
+  }
+};
+
+struct MonitorSession
+{
+  bool running = false;
+  uint32_t samples = 0;
+  MonitorLimits limits{};
+  MonitorChannel power{}, voltage{}, current{};
+};
+
 /// @brief 功率计全局权威状态快照（由 PowerControl 单一生产）
 ///        Authoritative power meter snapshot published solely by PowerControl.
 struct PowerSnapshot
@@ -657,6 +691,7 @@ struct PowerSnapshot
   FaultRecord fault{};
   MeterSample sample{};
   EnergyStats energy{};
+  MonitorSession monitor{};
 };
 
 /// @brief 控制指令消息 / Control command message.
@@ -665,6 +700,7 @@ struct ControlCommand
   CommandType type = CommandType::NONE;
   CommandSource source = CommandSource::NONE;
   uint32_t request_id = 0U;
+  MonitorLimits limits{};
   uint32_t expected_epoch = 0U;
   uint32_t timestamp_ms = 0U;
   bool enabled = false;

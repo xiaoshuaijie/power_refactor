@@ -82,8 +82,8 @@ Modules/*/
 Modules/CMakeLists.txt
 User/xrobot_main.hpp
 
-# Local backup of the former Pro driver
-/.local-backups/INA228/
+# Local driver, firmware and device configuration backups
+/.local-backups/
 
 # Power Sample Studio
 web/node_modules/
