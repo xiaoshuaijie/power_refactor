@@ -10,6 +10,7 @@ import {
 } from './bg.js';
 
 import { FAULT_CODE_LABELS, settingsPatch, wifiConfigPatch } from './protocol.js'
+import { usbDeviceIp } from './transport-http.js'
 import { validateCalibration, computeZeroOffsets, computeGainFromReference, verifyCalibration } from './calibration.js'
 import { DEMO_SCENARIOS } from './demo-sim.js'
 import { EdgeTrigger, ScopeRingBuffer, downsampleMinMax, exportScopeCsv, exportScopeJson,
@@ -612,7 +613,8 @@ function wireless() {
     <section class="f-card">${heading('wifi','Wi-Fi 网络配置与状态')}
       ${row('模式','wifiMode')+row('当前 SSID','ssid')}
       <div class="f-row"><span>IP 地址</span><div class="toolbar">${readout('ip')}
-        ${button('copy-ip',icon('copy')+'复制 IP','','hidden')}</div></div>
+        ${button('copy-ip',icon('copy')+'复制 IP','','hidden')}
+        <button type="button" class="f-btn primary" data-switch-wifi hidden>切换到 Wi-Fi</button></div></div>
       ${row('本机 MAC','mac')+row('信道','channel')+row('信号 RSSI','rssi')+
         row('AP 已连客户端数','staClients')+row('HTTP 服务','httpStatus')}
       <p class="card-note" id="usb-ip" hidden></p>
@@ -621,8 +623,11 @@ function wireless() {
       <form id="wifi-credentials" autocomplete="off">
         <fieldset disabled>
         <legend>网络凭据</legend>
-        <p class="card-note">连接手机热点请填写 STA，保存后点击「连接手机热点 / 路由器」。名称最多 32 字节，密码 8–64 字节，留空保留原密码。</p>
-        ${['ap','sta'].map((key,i) => `<div class="parameter-grid">
+        <p class="card-note">名称最多 32 字节，密码 8–64 字节。密码留空会保留原密码。</p>
+        ${['ap','sta'].map((key,i) => `<p class="card-note">${i ?
+          'STA · 换手机热点或路由器时只改下面这组。保存后，STA 模式会自动重连。其他模式请再点「连接手机热点 / 路由器 (STA)」。' :
+          'AP · 让电脑直接连板子时使用。点「开启热点 (AP)」后，连接下面的热点即可，无需路由器。'}</p>
+        <div class="parameter-grid">
           <label class="parameter-field"><span>${i?'手机热点 / 路由器名称 (STA)':'板子自建热点名称 (AP)'}</span>
             <input name="${key}_ssid" spellcheck="false" autocapitalize="none"></label>
           <label class="parameter-field"><span>${i?'手机热点 / 路由器密码 (STA)':'板子自建热点密码 (AP)'}</span>
@@ -728,8 +733,14 @@ function setupWireless(app, actions) {
   function render(p) {
     const ip = usableIp(p)
     copy.hidden = !ip
-    hint.hidden = !(ip && p.transportSource === 'usb' && p.wifiEnabled)
-    if (!hint.hidden) put(hint,'手机和电脑连接同一网络后，打开 http://'+ip+'/')
+    hint.hidden = p?.transportSource !== 'usb'
+    if (!hint.hidden) {
+      const network = p.wifiMode === 'ap' ? '请让电脑连接板子发出的热点' : '请让电脑和板子连接同一网络'
+      put(hint, !p.wifiEnabled ? '请先开启板子热点 (AP) 或连接手机热点 / 路由器 (STA)。' :
+        !usbDeviceIp(p) ? '正在等待板子获取 IP 地址。若长时间未连接，请核对热点名称和密码。' :
+        !p.httpRunning ? '已识别设备 IP，正在等待板子启动 HTTP 服务。' :
+        network + '，再点「切换到 Wi-Fi」。也可直接打开板载网页 http://'+ip+'/')
+    }
     const lease = p?.remoteLeaseActive || p?.remoteMode === 'estop'
     const timeout = app.settings.remote_lease_ms
     progress.hidden = !p || !(timeout > 0)
@@ -1238,12 +1249,18 @@ export function mountPages(app, ScopeController) {
   cal.reset()
 
   const devices = all('[data-device]'), command = $('#command'), empty = $('.scope-canvas .chart-empty')
+  const wifiSwitches = all('[data-switch-wifi]')
   const pending = new Set()
   function buttons() {
     const online = app.online && !app.busy, serial = online && !!app.link.sendRawLine
     command.disabled = !serial
     $('#terminal-note').hidden = app.latest?.transportSource !== 'http'
     const configuring = [...pending].some(key => key.startsWith('wifi-'))
+    for (const button of wifiSwitches) {
+      button.hidden = !(app.online && usbDeviceIp(app.latest) && app.latest.httpRunning)
+      button.disabled = !online || pending.size > 0 || cal.sampling
+      put(button, app.busy && app.online ? '正在连接…' : '切换到 Wi-Fi')
+    }
     $('#wifi-credentials fieldset').disabled = !online || configuring
     for (const el of devices) {
       const key = el.dataset.do

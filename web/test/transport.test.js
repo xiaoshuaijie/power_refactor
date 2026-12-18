@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {SerialTransport} from '../src/transport-serial.js'
 import {HttpTransport, detectMixedContent, mergeWaveform, defaultDeviceIp,
-  loadRecentIps, saveRecentIp} from '../src/transport-http.js'
+  loadRecentIps, saveRecentIp, usbDeviceIp, verifyWifiTarget} from '../src/transport-http.js'
 import {DemoTransport, DEMO_SCENARIOS} from '../src/demo-sim.js'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
@@ -139,6 +139,34 @@ test('failed serial handshake cleans up; missing stream-off reply is bounded', a
   assert.equal(port.closed, true)
 })
 
+test('only active USB telemetry can fill the Wi-Fi target with a valid device IP', () => {
+  const point = {transportSource:'usb', wifiEnabled:true, ip:'10.0.0.42'}
+  assert.equal(usbDeviceIp(point), point.ip)
+  assert.equal(usbDeviceIp({...point,ip:'192.168.4.1'}), '192.168.4.1')
+  assert.equal(usbDeviceIp({...point,wifiEnabled:false}), '')
+  for (const transportSource of ['demo','http']) assert.equal(usbDeviceIp({...point,transportSource}), '')
+  for (const ip of [null,'','0.0.0.0','127.0.0.1','10.1.2.256','10.1.2.03','10.1.2.3/path']) {
+    assert.equal(usbDeviceIp({...point,ip}), '')
+  }
+})
+
+test('Wi-Fi handoff verifies the USB device identity', () => {
+  const usb = {mac:'AA:BB:CC:DD:EE:01'}
+  verifyWifiTarget(usb, {mac:usb.mac.toLowerCase()})
+  for (const other of [{},{mac:'AA:BB:CC:DD:EE:02'}]) {
+    assert.throws(() => verifyWifiTarget(usb,other), /同一块板子/)
+  }
+})
+
+test('HTTP connection errors explain how to correct the target in Chinese', async () => {
+  await assert.rejects(HttpTransport.probe('10.0.0.333'), /设备地址无效/)
+  await assert.rejects(HttpTransport.probe('10.0.0.4', {fetchImpl: async () => {
+    throw new TypeError('Failed to fetch')
+  }}), /无法访问 10\.0\.0\.4.*同一网络/)
+  await assert.rejects(HttpTransport.probe('10.0.0.4', {fetchImpl: async () =>
+    new Response('<html>wrong device</html>')}), /数据格式异常/)
+})
+
 test('HTTP rejects mixed content before any request and allows local preview', async () => {
   assert.match(detectMixedContent('192.168.4.1', 'https:'), /Mixed Content.*USB.*HTTP/)
   for (const host of ['localhost:8080', '127.0.0.1', 'https://device']) {
@@ -186,7 +214,8 @@ test('HTTP probe fetches only status, validates origin and response, and aborts 
     ok: false, json: async () => ({result: 'NOT_READY'}),
   })}), {code: 'NOT_READY'})
   await assert.rejects(HttpTransport.probe('meter', {timeoutMs: 5, fetchImpl: (_, {signal}) =>
-    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))}), {name: 'AbortError'})
+    new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))}),
+    {name:'AbortError',message:/访问 meter 超时.*同一网络/})
 })
 
 test('HTTP disconnect aborts outstanding fetch and drops the old session', async () => {
@@ -195,7 +224,7 @@ test('HTTP disconnect aborts outstanding fetch and drops the old session', async
     signal = options.signal
     return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason)))
   }})
-  const request = assert.rejects(http.connect({baseUrl: 'localhost'}), {name: 'AbortError'})
+  const request = assert.rejects(http.connect({baseUrl: 'localhost'}), {name:'AbortError',message:/已断开/})
   await http.disconnect()
   await request
   assert.equal(signal.aborted, true)

@@ -19,13 +19,25 @@ python -m http.server 8175 --bind 127.0.0.1 --directory web/public
 
 ## 连接与协议
 
-**板上 Wi-Fi 开关**　首次启动默认关闭。从主屏短按左键一次到第 5 页 `INFO`，长按右键 1 秒切换 Wi-Fi。故障锁存时，右键长按仍用于故障确认。开关、模式和凭据变更立即保存。重启时，AP 模式恢复热点，STA 模式自动连接已保存的路由器，关闭状态保持关闭。关闭后再次开启沿用上次的 AP 或 STA 模式。首次配置路由器请先用 USB 连接，在「无线与遥控」填写 STA 名称和密码，点击「保存凭据并应用」再点「连接路由 (STA)」。负载输出始终在上电时关闭。
+**板上 Wi-Fi 开关**　首次启动默认关闭。从主屏短按左键一次到第 5 页 `INFO`，长按右键 1 秒切换 Wi-Fi。故障锁存时，右键长按仍用于故障确认。开关、模式和凭据变更立即保存。重启时，AP 模式恢复热点，STA 模式自动连接已保存的路由器，关闭状态保持关闭。关闭后再次开启沿用上次的 AP 或 STA 模式。负载输出始终在上电时关闭。
+
+**配网**　用 USB 连接后按 `4` 打开「无线与遥控」。电脑直连板子时使用 AP。更换手机热点或路由器时只改 STA，点击「保存凭据并应用」。若当前未处于 STA 模式，再点「连接手机热点 / 路由器 (STA)」。详见[热点直连与换网步骤](../README.md#wi-fi-与板上按键)。
 
 | 方式 | 如何使用 |
 | --- | --- |
 | USB 串口 | 在桌面 Chrome / Edge 通过 HTTPS 或本机回环地址打开。关闭占用串口的监视器，连接 USB 数据线，选择「USB 串口 → 连接」并授权设备。使用 115200 8N1，增强固件可选 20 ms（最高 50 Hz），旧固件可尝试 50 ms 或更慢。详见 [Web Serial API](https://developer.mozilla.org/en-US/docs/Web/API/Web_Serial_API)。 |
-| Wi-Fi HTTP | 让电脑接入设备所在网络，在本机 HTTP 页面选择「Wi-Fi HTTP」，输入设备地址，例如 `192.168.4.1`。使用 REST v1 轮询，实际速率受网络和设备响应时间影响。HTTPS 页面向局域网 HTTP 设备发起请求涉及 [Mixed Content](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Mixed_content)，工作台会在请求前拦截并提示。请改用本地 HTTP 预览或 USB。 |
+| Wi-Fi HTTP | 让电脑接入设备所在网络。USB 连接后本地工作台自动填入设备 IP，HTTP 服务启动后可点「切换到 Wi-Fi」。工作台读取设备状态和设置，核对 MAC 一致后释放 USB。也可手动选择「Wi-Fi HTTP」并输入 INFO 页的 IP，直连板子热点时通常为 `192.168.4.1`。使用 REST v1 轮询，实际速率受网络和设备响应时间影响。HTTPS 页面向局域网 HTTP 设备发起请求涉及 [Mixed Content](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Mixed_content)，请使用本地 HTTP 预览或 USB。 |
 | 离线演示 | 只使用浏览器模拟数据。默认输出开通。过流演示会锁存故障，清除后保持关断。切换场景保留输出状态，需要时重新确认开通。演示终端只模拟回显。 |
+
+### Wi-Fi 连接排查
+
+| 现象 | 处理方法 |
+| --- | --- |
+| USB 已连接，未出现「切换到 Wi-Fi」 | 查看「无线与遥控」。确认板子已获取有效 IP 且 HTTP 服务显示「运行中」。若 IP 一直为空，检查 STA 热点是否开启、名称和密码是否正确。 |
+| 访问超时或无法访问 | 核对 `INFO` 页当前 IP。AP 模式下连接板子热点，STA 模式下连接同一个路由器或手机热点。在浏览器打开 `http://<设备 IP>/` 测试，并检查浏览器的本地网络访问权限。 |
+| 无法确认是同一块板子 | 切换会保留 USB 连接。打开 `http://<设备 IP>/api/v1/status`，将 `net.mac` 与 USB 连接下「无线与遥控」的「本机 MAC」核对，确认连接了正确的热点和设备后重试。 |
+
+### 设备协议
 
 USB JSON-line v1 的命令每行最多 **384 B**，按 UTF-8 字节计，含 JSON 封装。Wi-Fi HTTP REST v1 使用下表中的路径。两种连接都支持以下设备操作。
 

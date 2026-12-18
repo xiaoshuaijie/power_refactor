@@ -98,9 +98,10 @@ code, pre, kbd, .mono { font-family: var(--mono); }
   height: 27px; padding: 0 6px;
 }
 .connection-bar select:hover, #device-ip { background: var(--inset); }
-#device-ip { width: 110px; font-family: var(--mono); }
+#device-ip { width: 132px; font-family: var(--mono); }
+#device-ip:disabled { opacity: 1; }
 #device-ip::placeholder { color: var(--text-3); }
-#connect-btn { min-height: 27px; font-size: 12px; border-radius: var(--radius-pill); }
+.connection-bar .f-btn { min-height: 27px; font-size: 12px; border-radius: var(--radius-pill); }
 .link-info { margin-left: auto; }
 .top-chip, .pill {
   background: var(--glass-soft); color: var(--text-2);
@@ -417,6 +418,7 @@ option { background: var(--bg-page); color: var(--text-1); }
 #wifi-credentials fieldset { border: none; min-width: 0; }
 #wifi-credentials legend { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
 #wifi-credentials input::placeholder { color: var(--text-3); }
+#wifi-credentials .card-note + .card-note, #wifi-credentials .parameter-grid + .card-note { margin-top: 14px; }
 #wifi-credentials .parameter-grid { margin-top: 12px; row-gap: 6px; }
 #wifi-credentials input:not([type=checkbox]) { width: 100%; font-size: 12px; padding: 0 9px; }
 #wifi-credentials .clear-pass { grid-column: -2 / -1; display: flex; gap: 6px; align-items: center; font-size: 12px; }
@@ -566,10 +568,12 @@ progress::-webkit-progress-value { background: linear-gradient(90deg, var(--acce
   .metric, .f-card { padding: 15px 13px; }
   .top-chip { padding-inline: 7px; }
 }
-@media (max-width: 959px) {
+@media (max-width: 1090px) {
   #titlebar { flex-wrap: wrap; row-gap: 4px; }
   #titlebar::after { content: ""; flex-basis: 100%; }
   .connection-bar { order: 1; margin-inline: auto; }
+}
+@media (max-width: 959px) {
   .metrics-grid, .wallpaper-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-grid, .two-columns, .wizard-grid, .scope-grid-split { grid-template-columns: minmax(0, 1fr); }
   .scope-grid-split .scope-canvas { height: clamp(190px, 32vh, 340px); }
@@ -605,7 +609,6 @@ progress::-webkit-progress-value { background: linear-gradient(90deg, var(--acce
   .brand svg { width: 24px; }
   .link-info, .stop-button kbd { display: none; }
   .connection-bar { flex-basis: 100%; border-radius: 18px; }
-  #device-ip { width: 96px; }
   .metric-number { font-size: 23px; }
   .metric-spark { width: 100%; }
   .slide-head, .setting-row { flex-wrap: wrap; }

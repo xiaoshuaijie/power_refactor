@@ -2,7 +2,8 @@ import { icon } from './icons.js'
 import { initAppearance, toggleTheme } from './appearance.js'
 import { initBg } from './bg.js'
 import { SerialTransport } from './transport-serial.js'
-import { HttpTransport, defaultDeviceIp, detectMixedContent, loadRecentIps, saveRecentIp } from './transport-http.js'
+import { HttpTransport, defaultDeviceIp, detectMixedContent, loadRecentIps, saveRecentIp,
+  usbDeviceIp, verifyWifiTarget } from './transport-http.js'
 import { DemoTransport, DEMO_SCENARIOS } from './demo-sim.js'
 import { FAULT_CODE_LABELS } from './protocol.js'
 import { ScopeController, ScopeRingBuffer } from './scope-engine.js'
@@ -150,12 +151,13 @@ export class AppStore {
     const status = this.online ? '已连接' : this.busy ? '处理中' : this.retry ? '等待重连' : '未连接'
     mode.disabled = ip.disabled = this.busy || this.online
     interval.disabled = this.busy
-    ip.hidden = mode.value !== 'http'
+    ip.hidden = mode.value !== 'http' && !usbDeviceIp(this.latest)
     const {blocked, message} = this.getMixedContentState()
     $('#mixed-content-banner').hidden = !blocked
     $('#mixed-content-msg').textContent = message ?? ''
     $('[data-action=switch-usb]').disabled = mode.disabled
     connect.disabled = this.busy || (blocked && !this.online && !this.retry) || (this.flashing && mode.value === 'usb')
+    connect.classList.toggle('primary', !this.online)
     connect.textContent = this.online ? '断开' : this.retry ? '取消重连' : '连接'
     stop.disabled = !this.link || !(this.online || this.latest)
     $('#connection-dot').className = 'connection-dot' + (this.online ? ' online' : this.busy || this.retry ? ' pending' : '')
@@ -220,7 +222,12 @@ export class AppStore {
     const prev = this.latest
     this.latest = point
     this.frames++
-    if (!prev) this.sync()
+    const address = usbDeviceIp(point)
+    if (address !== usbDeviceIp(prev)) {
+      ip.value = address
+      if (address) this.record('USB 识别到设备 IP · ' + address)
+      this.sync()
+    } else if (!prev || prev.httpRunning !== point.httpRunning) this.sync()
     if (point.state !== prev?.state || point.fault !== prev?.fault) {
       this.record('输出状态 · ' + point.state)
       if (point.state === 'FAULT_LATCHED') {
@@ -240,19 +247,7 @@ export class AppStore {
     if (!this.prefs.reconnect || this.flashing || mode.value === 'demo' || (mode.value === 'usb' && !port)) return
     this.retry = setTimeout(() => this.open(port, true), 3000)
   }
-  async open(port, retrying = false) {
-    if (this.busy || this.link) return
-    this.cancelRetry()
-    const kind = mode.value
-    if (kind === 'usb' && this.flashing) return this.notify('请先断开刷机串口', 'warn')
-    if (kind === 'usb' && !SerialTransport.isSupported()) {
-      return this.diagnose('USB', 'Web Serial 不可用', '请在桌面 Chrome / Edge 中通过 HTTPS 或 localhost 打开。')
-    }
-    this.busy = true
-    this.frames = 0
-    this.latest = null
-    this.resetSessionData()
-    $('#error-report').hidden = true
+  createLink(kind, port) {
     let failures = 0, reconnectPort = port
     const active = () => this.link === link
     const lost = async error => {
@@ -262,9 +257,10 @@ export class AppStore {
       this.scheduleRetry(reconnectPort)
       this.sync()
     }
-    const link = this.link = new transports[kind]({
+    const link = new transports[kind]({
       onTelemetry: point => {
         if (!active()) return
+        reconnectPort ??= link.session?.port
         failures = 0
         this.receive(point)
       },
@@ -280,11 +276,70 @@ export class AppStore {
         if (failures >= 3) lost(error).catch(this.fail)
       },
     })
+    return link
+  }
+  async switchWifi() {
+    const usb = this.link, address = usbDeviceIp(this.latest)
+    if (this.busy || !this.online || !address || !this.latest.httpRunning) return
+    const http = this.createLink('http')
+    this.busy = true
+    this.sync()
+    try {
+      // Keep USB telemetry and emergency stop active until both HTTP reads succeed.
+      const initial = await http.connect({baseUrl: address, intervalMs: this.prefs.intervalMs})
+      if (this.link !== usb || !usb.session || address !== usbDeviceIp(this.latest) || !this.latest.httpRunning) {
+        throw new Error('设备网络状态已变化，请等待 IP 地址稳定后重试。')
+      }
+      verifyWifiTarget(this.latest, initial.status)
+      this.setRecentIps(saveRecentIp(address))
+    } catch (error) {
+      await http.disconnect()
+      if (this.link === usb && usb.session) {
+        this.busy = false
+        this.sync()
+        const message = error.message + ' 已保留 USB 连接。'
+        if (this.latest.state === 'FAULT_LATCHED') this.notify(message, 'error')
+        else this.diagnose('WIFI', '切换 Wi-Fi 失败', message)
+      }
+      return
+    }
+    this.link = http
+    mode.value = 'http'
+    if (this.report?.code === 'WIFI') $('#error-report').hidden = true
+    // USB may have supplied fresher samples while HTTP fetched settings.
+    this.latest = {...this.latest, transportSource:'http'}
+    this.resetSessionData()
+    this.refreshDiagnostics()
+    this.notify('已切换到 Wi-Fi · ' + address)
+    try {
+      await usb.disconnect()
+    } catch {
+      this.notify('已连接 Wi-Fi，但 USB 端口释放失败。', 'warn')
+    } finally {
+      if (this.link === http) {
+        this.busy = false
+        this.sync()
+      }
+    }
+  }
+  async open(port, retrying = false) {
+    if (this.busy || this.link) return
+    this.cancelRetry()
+    const kind = mode.value
+    if (kind === 'usb' && this.flashing) return this.notify('请先断开刷机串口', 'warn')
+    if (kind === 'usb' && !SerialTransport.isSupported()) {
+      return this.diagnose('USB', 'Web Serial 不可用', '请在桌面 Chrome / Edge 中通过 HTTPS 或 localhost 打开。')
+    }
+    this.busy = true
+    this.frames = 0
+    this.latest = null
+    this.resetSessionData()
+    $('#error-report').hidden = true
+    const link = this.link = this.createLink(kind, port)
     this.sync()
     try {
       const initial = await link.connect({port, baseUrl: ip.value.trim() || ip.placeholder,
         intervalMs: this.prefs.intervalMs, scenario: this.scenario})
-      reconnectPort = link.session?.port
       if (kind === 'http') this.setRecentIps(saveRecentIp(link.session.origin))
       this.online = true
       this.settings = initial.settings ?? {}
@@ -297,7 +352,9 @@ export class AppStore {
       this.link = this.latest = null
       this.resetSessionData()
       if (error.name === 'NotFoundError') this.fail(error)
-      else this.diagnose('LINK', '连接失败', error.message)
+      else if (kind === 'usb' && !/[\u4e00-\u9fff]/.test(error.message)) {
+        this.diagnose('USB', '串口连接失败', '请检查 USB 数据线、浏览器串口权限，并关闭占用串口的其他程序。')
+      } else this.diagnose('LINK', '连接失败', error.message)
       if (retrying) this.scheduleRetry(port)
     } finally {
       this.busy = false
@@ -406,6 +463,9 @@ export class AppStore {
     mode.onchange = ip.oninput = () => { this.cancelRetry(); this.sync() }
     interval.onchange = () => this.configure({intervalMs: +interval.value}).catch(this.fail)
     connect.onclick = () => (this.link || this.retry ? this.disconnect() : this.open()).catch(this.fail)
+    for (const button of document.querySelectorAll('[data-switch-wifi]')) {
+      button.onclick = () => this.switchWifi().catch(this.fail)
+    }
     stop.onclick = () => this.emergencyStop()
     $('#theme-toggle').onclick = toggleTheme
     $('[data-action=demo-off]').onclick = () => this.disconnect().catch(this.fail)

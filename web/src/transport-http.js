@@ -7,7 +7,9 @@ const loopback = ['localhost', '127.0.0.1', '[::1]']
 function originFor(input) {
   const text = String(input ?? '').trim()
   if (!text || /[\s\\]/.test(text)) throw new Error('设备地址无效')
-  const url = new URL(text.includes('://') ? text : 'http://' + text)
+  let url
+  try { url = new URL(text.includes('://') ? text : 'http://' + text) }
+  catch { throw new Error('设备地址无效，请核对板子 INFO 页显示的 IP 地址。') }
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new Error('请输入 HTTP 或 HTTPS 设备地址')
   }
@@ -52,11 +54,27 @@ export function defaultDeviceIp(locationObj = globalThis.location, storage) {
   return loadRecentIps(storage)[0] ?? '192.168.4.1'
 }
 
+// Only use the numeric IPv4 address reported by the connected board.
+export function usbDeviceIp(point) {
+  if (point?.transportSource !== 'usb' || !point.wifiEnabled) return ''
+  const ip = point.ip
+  if (typeof ip !== 'string' || !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip)) return ''
+  const bytes = ip.split('.').map(Number)
+  return bytes.join('.') === ip && bytes.every(n => n <= 255) &&
+    bytes[0] > 0 && bytes[0] < 224 && bytes[0] !== 127 ? ip : ''
+}
+
+export function verifyWifiTarget(usb, http) {
+  if (!usb.mac || !http.mac || usb.mac.toLowerCase() !== http.mac.toLowerCase()) {
+    throw new Error('无法确认 Wi-Fi 和 USB 连接的是同一块板子，请核对设备 IP 和 MAC 地址。')
+  }
+}
+
 export function detectMixedContent(baseUrl, locationProtocol = globalThis.location?.protocol) {
   const url = new URL(originFor(baseUrl))
   if (locationProtocol === 'https:' && url.protocol === 'http:' &&
       !loopback.includes(url.hostname)) {
-    return 'Mixed Content：HTTPS 页面无法访问 HTTP 设备。请使用 USB Web Serial 或本地 HTTP 静态预览。'
+    return 'HTTPS 页面无法访问 HTTP 设备（Mixed Content）。请使用 USB 或启动本地 HTTP 工作台后打开 http://127.0.0.1:8175/ 重试。'
   }
   return null
 }
@@ -141,8 +159,19 @@ export class HttpTransport {
       const raw = await response.json()
       if (s !== this.session) throw new Error('HTTP 已断开')
       checkResponse(raw)
-      if (!response.ok) throw new Error('HTTP ' + response.status)
+      if (!response.ok) throw new Error('设备请求失败（HTTP ' + response.status + '）')
       return raw
+    } catch (error) {
+      if (error.response) throw error
+      const host = new URL(s.origin).host
+      const hint = '请确认电脑和板子连接同一网络，并核对板子 INFO 页的 IP。'
+      if (ctl.signal.aborted || error.name === 'AbortError') {
+        throw new DOMException(s !== this.session ? 'HTTP 连接已断开' :
+          '访问 ' + host + ' 超时。' + hint, 'AbortError')
+      }
+      if (error instanceof SyntaxError) throw new Error(host + ' 返回的数据格式异常，请确认该地址是功率计的 IP。')
+      if (error instanceof TypeError) throw new Error('无法访问 ' + host + '。' + hint + '请允许浏览器访问本地网络。')
+      throw error
     } finally {
       clearTimeout(timer)
       s.active.delete(ctl)

@@ -3787,7 +3787,12 @@ var loopback = ["localhost", "127.0.0.1", "[::1]"];
 function originFor(input) {
   const text = String(input ?? "").trim();
   if (!text || /[\s\\]/.test(text)) throw new Error("\u8BBE\u5907\u5730\u5740\u65E0\u6548");
-  const url = new URL(text.includes("://") ? text : "http://" + text);
+  let url;
+  try {
+    url = new URL(text.includes("://") ? text : "http://" + text);
+  } catch {
+    throw new Error("\u8BBE\u5907\u5730\u5740\u65E0\u6548\uFF0C\u8BF7\u6838\u5BF9\u677F\u5B50 INFO \u9875\u663E\u793A\u7684 IP \u5730\u5740\u3002");
+  }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
     throw new Error("\u8BF7\u8F93\u5165 HTTP \u6216 HTTPS \u8BBE\u5907\u5730\u5740");
   }
@@ -3832,10 +3837,22 @@ function defaultDeviceIp(locationObj = globalThis.location, storage) {
   }
   return loadRecentIps(storage)[0] ?? "192.168.4.1";
 }
+function usbDeviceIp(point) {
+  if (point?.transportSource !== "usb" || !point.wifiEnabled) return "";
+  const ip2 = point.ip;
+  if (typeof ip2 !== "string" || !/^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip2)) return "";
+  const bytes = ip2.split(".").map(Number);
+  return bytes.join(".") === ip2 && bytes.every((n) => n <= 255) && bytes[0] > 0 && bytes[0] < 224 && bytes[0] !== 127 ? ip2 : "";
+}
+function verifyWifiTarget(usb, http) {
+  if (!usb.mac || !http.mac || usb.mac.toLowerCase() !== http.mac.toLowerCase()) {
+    throw new Error("\u65E0\u6CD5\u786E\u8BA4 Wi-Fi \u548C USB \u8FDE\u63A5\u7684\u662F\u540C\u4E00\u5757\u677F\u5B50\uFF0C\u8BF7\u6838\u5BF9\u8BBE\u5907 IP \u548C MAC \u5730\u5740\u3002");
+  }
+}
 function detectMixedContent(baseUrl, locationProtocol = globalThis.location?.protocol) {
   const url = new URL(originFor(baseUrl));
   if (locationProtocol === "https:" && url.protocol === "http:" && !loopback.includes(url.hostname)) {
-    return "Mixed Content\uFF1AHTTPS \u9875\u9762\u65E0\u6CD5\u8BBF\u95EE HTTP \u8BBE\u5907\u3002\u8BF7\u4F7F\u7528 USB Web Serial \u6216\u672C\u5730 HTTP \u9759\u6001\u9884\u89C8\u3002";
+    return "HTTPS \u9875\u9762\u65E0\u6CD5\u8BBF\u95EE HTTP \u8BBE\u5907\uFF08Mixed Content\uFF09\u3002\u8BF7\u4F7F\u7528 USB \u6216\u542F\u52A8\u672C\u5730 HTTP \u5DE5\u4F5C\u53F0\u540E\u6253\u5F00 http://127.0.0.1:8175/ \u91CD\u8BD5\u3002";
   }
   return null;
 }
@@ -3920,8 +3937,18 @@ var HttpTransport = class _HttpTransport {
       const raw = await response.json();
       if (s !== this.session) throw new Error("HTTP \u5DF2\u65AD\u5F00");
       checkResponse(raw);
-      if (!response.ok) throw new Error("HTTP " + response.status);
+      if (!response.ok) throw new Error("\u8BBE\u5907\u8BF7\u6C42\u5931\u8D25\uFF08HTTP " + response.status + "\uFF09");
       return raw;
+    } catch (error) {
+      if (error.response) throw error;
+      const host2 = new URL(s.origin).host;
+      const hint = "\u8BF7\u786E\u8BA4\u7535\u8111\u548C\u677F\u5B50\u8FDE\u63A5\u540C\u4E00\u7F51\u7EDC\uFF0C\u5E76\u6838\u5BF9\u677F\u5B50 INFO \u9875\u7684 IP\u3002";
+      if (ctl.signal.aborted || error.name === "AbortError") {
+        throw new DOMException(s !== this.session ? "HTTP \u8FDE\u63A5\u5DF2\u65AD\u5F00" : "\u8BBF\u95EE " + host2 + " \u8D85\u65F6\u3002" + hint, "AbortError");
+      }
+      if (error instanceof SyntaxError) throw new Error(host2 + " \u8FD4\u56DE\u7684\u6570\u636E\u683C\u5F0F\u5F02\u5E38\uFF0C\u8BF7\u786E\u8BA4\u8BE5\u5730\u5740\u662F\u529F\u7387\u8BA1\u7684 IP\u3002");
+      if (error instanceof TypeError) throw new Error("\u65E0\u6CD5\u8BBF\u95EE " + host2 + "\u3002" + hint + "\u8BF7\u5141\u8BB8\u6D4F\u89C8\u5668\u8BBF\u95EE\u672C\u5730\u7F51\u7EDC\u3002");
+      throw error;
     } finally {
       clearTimeout(timer2);
       s.active.delete(ctl);
@@ -14717,7 +14744,8 @@ function wireless() {
     <section class="f-card">${heading("wifi", "Wi-Fi \u7F51\u7EDC\u914D\u7F6E\u4E0E\u72B6\u6001")}
       ${row("\u6A21\u5F0F", "wifiMode") + row("\u5F53\u524D SSID", "ssid")}
       <div class="f-row"><span>IP \u5730\u5740</span><div class="toolbar">${readout("ip")}
-        ${button("copy-ip", icon("copy") + "\u590D\u5236 IP", "", "hidden")}</div></div>
+        ${button("copy-ip", icon("copy") + "\u590D\u5236 IP", "", "hidden")}
+        <button type="button" class="f-btn primary" data-switch-wifi hidden>\u5207\u6362\u5230 Wi-Fi</button></div></div>
       ${row("\u672C\u673A MAC", "mac") + row("\u4FE1\u9053", "channel") + row("\u4FE1\u53F7 RSSI", "rssi") + row("AP \u5DF2\u8FDE\u5BA2\u6237\u7AEF\u6570", "staClients") + row("HTTP \u670D\u52A1", "httpStatus")}
       <p class="card-note" id="usb-ip" hidden></p>
       <div class="card-actions">${Object.entries(wifiModes).map(([key, label]) => device("wifi-" + key, label)).join("")}</div>
@@ -14725,8 +14753,9 @@ function wireless() {
       <form id="wifi-credentials" autocomplete="off">
         <fieldset disabled>
         <legend>\u7F51\u7EDC\u51ED\u636E</legend>
-        <p class="card-note">\u8FDE\u63A5\u624B\u673A\u70ED\u70B9\u8BF7\u586B\u5199 STA\uFF0C\u4FDD\u5B58\u540E\u70B9\u51FB\u300C\u8FDE\u63A5\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668\u300D\u3002\u540D\u79F0\u6700\u591A 32 \u5B57\u8282\uFF0C\u5BC6\u7801 8\u201364 \u5B57\u8282\uFF0C\u7559\u7A7A\u4FDD\u7559\u539F\u5BC6\u7801\u3002</p>
-        ${["ap", "sta"].map((key, i) => `<div class="parameter-grid">
+        <p class="card-note">\u540D\u79F0\u6700\u591A 32 \u5B57\u8282\uFF0C\u5BC6\u7801 8\u201364 \u5B57\u8282\u3002\u5BC6\u7801\u7559\u7A7A\u4F1A\u4FDD\u7559\u539F\u5BC6\u7801\u3002</p>
+        ${["ap", "sta"].map((key, i) => `<p class="card-note">${i ? "STA \xB7 \u6362\u624B\u673A\u70ED\u70B9\u6216\u8DEF\u7531\u5668\u65F6\u53EA\u6539\u4E0B\u9762\u8FD9\u7EC4\u3002\u4FDD\u5B58\u540E\uFF0CSTA \u6A21\u5F0F\u4F1A\u81EA\u52A8\u91CD\u8FDE\u3002\u5176\u4ED6\u6A21\u5F0F\u8BF7\u518D\u70B9\u300C\u8FDE\u63A5\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668 (STA)\u300D\u3002" : "AP \xB7 \u8BA9\u7535\u8111\u76F4\u63A5\u8FDE\u677F\u5B50\u65F6\u4F7F\u7528\u3002\u70B9\u300C\u5F00\u542F\u70ED\u70B9 (AP)\u300D\u540E\uFF0C\u8FDE\u63A5\u4E0B\u9762\u7684\u70ED\u70B9\u5373\u53EF\uFF0C\u65E0\u9700\u8DEF\u7531\u5668\u3002"}</p>
+        <div class="parameter-grid">
           <label class="parameter-field"><span>${i ? "\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668\u540D\u79F0 (STA)" : "\u677F\u5B50\u81EA\u5EFA\u70ED\u70B9\u540D\u79F0 (AP)"}</span>
             <input name="${key}_ssid" spellcheck="false" autocapitalize="none"></label>
           <label class="parameter-field"><span>${i ? "\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668\u5BC6\u7801 (STA)" : "\u677F\u5B50\u81EA\u5EFA\u70ED\u70B9\u5BC6\u7801 (AP)"}</span>
@@ -14837,8 +14866,11 @@ function setupWireless(app, actions) {
   function render2(p) {
     const ip2 = usableIp(p);
     copy.hidden = !ip2;
-    hint.hidden = !(ip2 && p.transportSource === "usb" && p.wifiEnabled);
-    if (!hint.hidden) put(hint, "\u624B\u673A\u548C\u7535\u8111\u8FDE\u63A5\u540C\u4E00\u7F51\u7EDC\u540E\uFF0C\u6253\u5F00 http://" + ip2 + "/");
+    hint.hidden = p?.transportSource !== "usb";
+    if (!hint.hidden) {
+      const network = p.wifiMode === "ap" ? "\u8BF7\u8BA9\u7535\u8111\u8FDE\u63A5\u677F\u5B50\u53D1\u51FA\u7684\u70ED\u70B9" : "\u8BF7\u8BA9\u7535\u8111\u548C\u677F\u5B50\u8FDE\u63A5\u540C\u4E00\u7F51\u7EDC";
+      put(hint, !p.wifiEnabled ? "\u8BF7\u5148\u5F00\u542F\u677F\u5B50\u70ED\u70B9 (AP) \u6216\u8FDE\u63A5\u624B\u673A\u70ED\u70B9 / \u8DEF\u7531\u5668 (STA)\u3002" : !usbDeviceIp(p) ? "\u6B63\u5728\u7B49\u5F85\u677F\u5B50\u83B7\u53D6 IP \u5730\u5740\u3002\u82E5\u957F\u65F6\u95F4\u672A\u8FDE\u63A5\uFF0C\u8BF7\u6838\u5BF9\u70ED\u70B9\u540D\u79F0\u548C\u5BC6\u7801\u3002" : !p.httpRunning ? "\u5DF2\u8BC6\u522B\u8BBE\u5907 IP\uFF0C\u6B63\u5728\u7B49\u5F85\u677F\u5B50\u542F\u52A8 HTTP \u670D\u52A1\u3002" : network + "\uFF0C\u518D\u70B9\u300C\u5207\u6362\u5230 Wi-Fi\u300D\u3002\u4E5F\u53EF\u76F4\u63A5\u6253\u5F00\u677F\u8F7D\u7F51\u9875 http://" + ip2 + "/");
+    }
     const lease = p?.remoteLeaseActive || p?.remoteMode === "estop";
     const timeout = app.settings.remote_lease_ms;
     progress.hidden = !p || !(timeout > 0);
@@ -15405,12 +15437,18 @@ function mountPages(app, ScopeController2) {
   radio.reset();
   cal.reset();
   const devices = all("[data-device]"), command = $("#command"), empty = $(".scope-canvas .chart-empty");
+  const wifiSwitches = all("[data-switch-wifi]");
   const pending2 = /* @__PURE__ */ new Set();
   function buttons() {
     const online = app.online && !app.busy, serial = online && !!app.link.sendRawLine;
     command.disabled = !serial;
     $("#terminal-note").hidden = app.latest?.transportSource !== "http";
     const configuring = [...pending2].some((key) => key.startsWith("wifi-"));
+    for (const button2 of wifiSwitches) {
+      button2.hidden = !(app.online && usbDeviceIp(app.latest) && app.latest.httpRunning);
+      button2.disabled = !online || pending2.size > 0 || cal.sampling;
+      put(button2, app.busy && app.online ? "\u6B63\u5728\u8FDE\u63A5\u2026" : "\u5207\u6362\u5230 Wi-Fi");
+    }
     $("#wifi-credentials fieldset").disabled = !online || configuring;
     for (const el of devices) {
       const key = el.dataset.do;
@@ -15667,12 +15705,13 @@ var AppStore = class {
     const status = this.online ? "\u5DF2\u8FDE\u63A5" : this.busy ? "\u5904\u7406\u4E2D" : this.retry ? "\u7B49\u5F85\u91CD\u8FDE" : "\u672A\u8FDE\u63A5";
     mode.disabled = ip.disabled = this.busy || this.online;
     interval.disabled = this.busy;
-    ip.hidden = mode.value !== "http";
+    ip.hidden = mode.value !== "http" && !usbDeviceIp(this.latest);
     const { blocked, message } = this.getMixedContentState();
     $2("#mixed-content-banner").hidden = !blocked;
     $2("#mixed-content-msg").textContent = message ?? "";
     $2("[data-action=switch-usb]").disabled = mode.disabled;
     connect.disabled = this.busy || blocked && !this.online && !this.retry || this.flashing && mode.value === "usb";
+    connect.classList.toggle("primary", !this.online);
     connect.textContent = this.online ? "\u65AD\u5F00" : this.retry ? "\u53D6\u6D88\u91CD\u8FDE" : "\u8FDE\u63A5";
     stop.disabled = !this.link || !(this.online || this.latest);
     $2("#connection-dot").className = "connection-dot" + (this.online ? " online" : this.busy || this.retry ? " pending" : "");
@@ -15735,7 +15774,12 @@ var AppStore = class {
     const prev = this.latest;
     this.latest = point;
     this.frames++;
-    if (!prev) this.sync();
+    const address2 = usbDeviceIp(point);
+    if (address2 !== usbDeviceIp(prev)) {
+      ip.value = address2;
+      if (address2) this.record("USB \u8BC6\u522B\u5230\u8BBE\u5907 IP \xB7 " + address2);
+      this.sync();
+    } else if (!prev || prev.httpRunning !== point.httpRunning) this.sync();
     if (point.state !== prev?.state || point.fault !== prev?.fault) {
       this.record("\u8F93\u51FA\u72B6\u6001 \xB7 " + point.state);
       if (point.state === "FAULT_LATCHED") {
@@ -15755,19 +15799,7 @@ var AppStore = class {
     if (!this.prefs.reconnect || this.flashing || mode.value === "demo" || mode.value === "usb" && !port) return;
     this.retry = setTimeout(() => this.open(port, true), 3e3);
   }
-  async open(port, retrying = false) {
-    if (this.busy || this.link) return;
-    this.cancelRetry();
-    const kind = mode.value;
-    if (kind === "usb" && this.flashing) return this.notify("\u8BF7\u5148\u65AD\u5F00\u5237\u673A\u4E32\u53E3", "warn");
-    if (kind === "usb" && !SerialTransport.isSupported()) {
-      return this.diagnose("USB", "Web Serial \u4E0D\u53EF\u7528", "\u8BF7\u5728\u684C\u9762 Chrome / Edge \u4E2D\u901A\u8FC7 HTTPS \u6216 localhost \u6253\u5F00\u3002");
-    }
-    this.busy = true;
-    this.frames = 0;
-    this.latest = null;
-    this.resetSessionData();
-    $2("#error-report").hidden = true;
+  createLink(kind, port) {
     let failures = 0, reconnectPort = port;
     const active = () => this.link === link;
     const lost = async (error) => {
@@ -15777,9 +15809,10 @@ var AppStore = class {
       this.scheduleRetry(reconnectPort);
       this.sync();
     };
-    const link = this.link = new transports[kind]({
+    const link = new transports[kind]({
       onTelemetry: (point) => {
         if (!active()) return;
+        reconnectPort ??= link.session?.port;
         failures = 0;
         this.receive(point);
       },
@@ -15795,6 +15828,64 @@ var AppStore = class {
         if (failures >= 3) lost(error).catch(this.fail);
       }
     });
+    return link;
+  }
+  async switchWifi() {
+    const usb = this.link, address2 = usbDeviceIp(this.latest);
+    if (this.busy || !this.online || !address2 || !this.latest.httpRunning) return;
+    const http = this.createLink("http");
+    this.busy = true;
+    this.sync();
+    try {
+      const initial = await http.connect({ baseUrl: address2, intervalMs: this.prefs.intervalMs });
+      if (this.link !== usb || !usb.session || address2 !== usbDeviceIp(this.latest) || !this.latest.httpRunning) {
+        throw new Error("\u8BBE\u5907\u7F51\u7EDC\u72B6\u6001\u5DF2\u53D8\u5316\uFF0C\u8BF7\u7B49\u5F85 IP \u5730\u5740\u7A33\u5B9A\u540E\u91CD\u8BD5\u3002");
+      }
+      verifyWifiTarget(this.latest, initial.status);
+      this.setRecentIps(saveRecentIp(address2));
+    } catch (error) {
+      await http.disconnect();
+      if (this.link === usb && usb.session) {
+        this.busy = false;
+        this.sync();
+        const message = error.message + " \u5DF2\u4FDD\u7559 USB \u8FDE\u63A5\u3002";
+        if (this.latest.state === "FAULT_LATCHED") this.notify(message, "error");
+        else this.diagnose("WIFI", "\u5207\u6362 Wi-Fi \u5931\u8D25", message);
+      }
+      return;
+    }
+    this.link = http;
+    mode.value = "http";
+    if (this.report?.code === "WIFI") $2("#error-report").hidden = true;
+    this.latest = { ...this.latest, transportSource: "http" };
+    this.resetSessionData();
+    this.refreshDiagnostics();
+    this.notify("\u5DF2\u5207\u6362\u5230 Wi-Fi \xB7 " + address2);
+    try {
+      await usb.disconnect();
+    } catch {
+      this.notify("\u5DF2\u8FDE\u63A5 Wi-Fi\uFF0C\u4F46 USB \u7AEF\u53E3\u91CA\u653E\u5931\u8D25\u3002", "warn");
+    } finally {
+      if (this.link === http) {
+        this.busy = false;
+        this.sync();
+      }
+    }
+  }
+  async open(port, retrying = false) {
+    if (this.busy || this.link) return;
+    this.cancelRetry();
+    const kind = mode.value;
+    if (kind === "usb" && this.flashing) return this.notify("\u8BF7\u5148\u65AD\u5F00\u5237\u673A\u4E32\u53E3", "warn");
+    if (kind === "usb" && !SerialTransport.isSupported()) {
+      return this.diagnose("USB", "Web Serial \u4E0D\u53EF\u7528", "\u8BF7\u5728\u684C\u9762 Chrome / Edge \u4E2D\u901A\u8FC7 HTTPS \u6216 localhost \u6253\u5F00\u3002");
+    }
+    this.busy = true;
+    this.frames = 0;
+    this.latest = null;
+    this.resetSessionData();
+    $2("#error-report").hidden = true;
+    const link = this.link = this.createLink(kind, port);
     this.sync();
     try {
       const initial = await link.connect({
@@ -15803,7 +15894,6 @@ var AppStore = class {
         intervalMs: this.prefs.intervalMs,
         scenario: this.scenario
       });
-      reconnectPort = link.session?.port;
       if (kind === "http") this.setRecentIps(saveRecentIp(link.session.origin));
       this.online = true;
       this.settings = initial.settings ?? {};
@@ -15816,7 +15906,9 @@ var AppStore = class {
       this.link = this.latest = null;
       this.resetSessionData();
       if (error.name === "NotFoundError") this.fail(error);
-      else this.diagnose("LINK", "\u8FDE\u63A5\u5931\u8D25", error.message);
+      else if (kind === "usb" && !/[\u4e00-\u9fff]/.test(error.message)) {
+        this.diagnose("USB", "\u4E32\u53E3\u8FDE\u63A5\u5931\u8D25", "\u8BF7\u68C0\u67E5 USB \u6570\u636E\u7EBF\u3001\u6D4F\u89C8\u5668\u4E32\u53E3\u6743\u9650\uFF0C\u5E76\u5173\u95ED\u5360\u7528\u4E32\u53E3\u7684\u5176\u4ED6\u7A0B\u5E8F\u3002");
+      } else this.diagnose("LINK", "\u8FDE\u63A5\u5931\u8D25", error.message);
       if (retrying) this.scheduleRetry(port);
     } finally {
       this.busy = false;
@@ -15934,6 +16026,9 @@ var AppStore = class {
     };
     interval.onchange = () => this.configure({ intervalMs: +interval.value }).catch(this.fail);
     connect.onclick = () => (this.link || this.retry ? this.disconnect() : this.open()).catch(this.fail);
+    for (const button2 of document.querySelectorAll("[data-switch-wifi]")) {
+      button2.onclick = () => this.switchWifi().catch(this.fail);
+    }
     stop.onclick = () => this.emergencyStop();
     $2("#theme-toggle").onclick = toggleTheme;
     $2("[data-action=demo-off]").onclick = () => this.disconnect().catch(this.fail);
