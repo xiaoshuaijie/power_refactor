@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "esp_random.h"
 #include "esp_system.h"
 #include "message.hpp"
 #include "sdkconfig.h"
@@ -124,6 +125,8 @@ void PowerMeterApp::Start()
     REQUIRE(result == CommandResult::OK);
   }
 
+  archive_.Init(power_control_);
+
   // 2. Subscribe to board-specific LibXR sensor Topic before XROBOT_MAIN() runs.
   BindSensorTopic();
 
@@ -133,6 +136,8 @@ void PowerMeterApp::Start()
   input_buzzer_thread_.Create(this, &InputBuzzerTaskEntry, "input_buzz", 2048U,
                               LibXR::Thread::Priority::MEDIUM);
 
+  archive_thread_.Create(this, &ArchiveTask, "meter_log", 4096U,
+                         LibXR::Thread::Priority::LOW);
   (void)ui_manager_.Start();
   usb_console_.Start(8192U, LibXR::Thread::Priority::LOW);
   net_service_.Start(6144U, LibXR::Thread::Priority::LOW);
@@ -430,7 +435,9 @@ uint32_t PowerMeterApp::NowMs() const
 
 PowerSnapshot PowerMeterApp::GetPowerSnapshot() const
 {
-  return power_control_.GetSnapshot();
+  auto s = power_control_.GetSnapshot();
+  s.monitor.storage_error = archive_.Failed();
+  return s;
 }
 
 void PowerMeterApp::GetWaveformSnapshot(WaveformSnapshot& out) const
@@ -446,7 +453,51 @@ SettingsData PowerMeterApp::GetSettings() const
 
 NetStatus PowerMeterApp::GetNetStatus() const { return net_status_snapshot_.Get(); }
 
+void PowerMeterApp::ArchiveTask(PowerMeterApp* self)
+{
+  while (true)
+  {
+    LibXR::Thread::Sleep(50U);
+    if (!self->archive_.Flush(self->power_control_, false, self->NowMs()) &&
+        self->power_control_.GetSnapshot().monitor.running)
+    {
+      ControlCommand stop{};
+      stop.type = CommandType::MONITOR_STOP;
+      (void)self->SubmitControl(stop);
+    }
+  }
+}
+
+void PowerMeterApp::CheckpointMonitor()
+{
+  (void)archive_.Flush(power_control_, true, NowMs());
+}
+
 CommandResult PowerMeterApp::SubmitCommand(const ControlCommand& cmd)
+{
+  if (cmd.type != CommandType::MONITOR_START && cmd.type != CommandType::MONITOR_STOP &&
+      cmd.type != CommandType::MONITOR_RESET)
+    return SubmitControl(cmd);
+  LibXR::Mutex::LockGuard lock(monitor_commands_);
+  if (archive_.Failed() && cmd.type != CommandType::MONITOR_STOP)
+    return CommandResult::REJECTED_STORAGE_ERR;
+  ControlCommand request = cmd;
+  if (cmd.type == CommandType::MONITOR_START)
+  {
+    const uint32_t previous = power_control_.GetSnapshot().monitor.session;
+    do
+    {
+      request.param_u32 = esp_random();
+    } while (!request.param_u32 || request.param_u32 == previous);
+  }
+  const auto result = SubmitControl(request);
+  if (result != CommandResult::OK) return result;
+  return archive_.Flush(power_control_, true, NowMs())
+             ? CommandResult::OK
+             : CommandResult::REJECTED_STORAGE_ERR;
+}
+
+CommandResult PowerMeterApp::SubmitControl(const ControlCommand& cmd)
 {
   if (cmd.type == CommandType::RESET_ENERGY)
   {

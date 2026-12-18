@@ -712,6 +712,8 @@ void TestMonitor()
   const auto first = ctrl.GetMonitorEvent(MonitorInput::CURRENT, 1);
   EXPECT_EQ(first.start_ms, 1U);
   EXPECT_EQ(first.duration_ms, 3U);
+  EXPECT_EQ(first.points, 3U);
+  EXPECT_EQ(first.end_ms, 5U);
   EXPECT_EQ(first.peak, 4.f);
   const auto last = ctrl.GetMonitorEvent(MonitorInput::POWER, 2);
   EXPECT_EQ(last.start_ms, 6U);
@@ -728,6 +730,26 @@ void TestMonitor()
   EXPECT_EQ(m.power.peak, 24.f);
   EXPECT_EQ(m.power.over_samples, 0U);
   EXPECT_EQ(m.power.over_ms, 0U);
+}
+
+void TestMonitorCapacity()
+{
+  PowerControl ctrl({});
+  ControlCommand start{};
+  start.type = CommandType::MONITOR_START;
+  start.limits.voltage = 4.f;
+  EXPECT_EQ(ctrl.ProcessCommandImmediate(start, 1), CommandResult::OK);
+  for (unsigned i = 0; i < MONITOR_CAPACITY * 2 + 4; ++i)
+  {
+    const uint32_t time = 2 + i * 10;
+    ctrl.PushSample(MakeGoodSample(time, i % 2 == 0 ? 5.f : 4.f), {});
+    ctrl.Step(time);
+  }
+  const auto m = ctrl.GetSnapshot().monitor;
+  EXPECT_TRUE(m.full);
+  EXPECT_FALSE(m.running);
+  EXPECT_EQ(m.voltage.count, MONITOR_CAPACITY);
+  EXPECT_EQ(m.voltage.over_samples, MONITOR_CAPACITY);
 }
 
 void TestMonitorHistoryWrap()
@@ -774,6 +796,7 @@ void TestMonitorHistoryWrap()
 int main()
 {
   RUN_TEST(TestMonitor);
+  RUN_TEST(TestMonitorCapacity);
   RUN_TEST(TestMonitorHistoryWrap);
   RUN_TEST(TestCancelVersusBegin);
   RUN_TEST(TestOverlappingFaultsAndRelease);

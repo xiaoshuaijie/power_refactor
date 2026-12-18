@@ -130,6 +130,13 @@ class PowerControl
 
   /// @brief 无锁读取最新权威状态快照 / Lock-free read of authoritative PowerSnapshot.
   PowerSnapshot GetSnapshot() const noexcept;
+  // Called once before starting the control task. Never restore output state.
+  void RestoreMonitor(const MonitorSession& saved)
+  {
+    monitor_ = saved;
+    monitor_.running = false;
+    PublishSnapshot(0);
+  }
   MonitorEvent GetMonitorEvent(MonitorInput input, uint32_t number) const noexcept;
 
   /// @brief 读取当前开通代次 / Read current atomic enable_epoch.
@@ -226,6 +233,7 @@ class PowerControl
   uint32_t monitor_tick_ = 0;
   bool monitor_valid_ = false;
   void AdvanceMonitor(uint32_t time_ms, bool valid);
+  void FinishMonitor();
   void CloseEvent(MonitorInput input, MonitorChannel& channel);
   void Observe(MonitorInput input, MonitorChannel& channel, float value, float limit);
   bool has_valid_sample_ = false;

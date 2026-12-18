@@ -1313,7 +1313,7 @@ export function mountPages(app, ScopeController) {
       wasSampling = cal.sampling
       buttons()
     }
-    renderMonitor(point?.monitor, app.online, point?.valid && point.sensorOnline)
+    renderMonitor(point?.monitor, app.online, point?.valid && point.sensorOnline, point?.transportSource === "demo")
     if (!readings[page]?.length) return
     const values = telemetry(point,app.settings,app.calibration)
     if (page === 'wireless') Object.assign(values,radio.render(point))

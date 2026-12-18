@@ -47,7 +47,7 @@ function newMonitor(limits = {}, session = 0) {
 function finishEvent(channel) {
   if (!channel.above) return
   channel.events.push(channel.active)
-  if (channel.events.length > 64) channel.events.shift()
+  channel.active.push(channel.active[0]+channel.active[1])
   delete channel.active
   channel.above = false
 }
@@ -149,9 +149,10 @@ export class DemoTransport {
         if (over) {
           if (!channel.above) {
             channel.count++
-            channel.active = [d.ts_ms-m.session,0,value]
+            channel.active = [d.ts_ms-m.session,0,value,0]
           }
           channel.over_samples++
+          channel.active[3]++
           channel.active[2] = Math.max(channel.active[2],value)
         }
         channel.above = over
@@ -254,7 +255,8 @@ export class DemoTransport {
     const c = m[channel]
     if (session !== m.session || !c?.events) reject('INVALID_ARG')
     const total = c.count - Number(c.above)
-    return {session,total,events:c.events.slice(Math.max(0,c.events.length+since-total))}
+    const next = Math.min(total,since+40)
+    return {session,total,next,events:c.events.slice(since,next)}
   }
   async setMonitor(body) {
     const m = this.device.monitor

@@ -4137,7 +4137,7 @@ function newMonitor(limits = {}, session = 0) {
 function finishEvent(channel) {
   if (!channel.above) return;
   channel.events.push(channel.active);
-  if (channel.events.length > 64) channel.events.shift();
+  channel.active.push(channel.active[0] + channel.active[1]);
   delete channel.active;
   channel.above = false;
 }
@@ -4302,9 +4302,10 @@ var DemoTransport = class {
         if (over) {
           if (!channel.above) {
             channel.count++;
-            channel.active = [d.ts_ms - m.session, 0, value];
+            channel.active = [d.ts_ms - m.session, 0, value, 0];
           }
           channel.over_samples++;
+          channel.active[3]++;
           channel.active[2] = Math.max(channel.active[2], value);
         }
         channel.above = over;
@@ -4435,7 +4436,8 @@ var DemoTransport = class {
     const c = m[channel];
     if (session !== m.session || !c?.events) reject("INVALID_ARG");
     const total = c.count - Number(c.above);
-    return { session, total, events: c.events.slice(Math.max(0, c.events.length + since - total)) };
+    const next = Math.min(total, since + 40);
+    return { session, total, next, events: c.events.slice(since, next) };
   }
   async setMonitor(body) {
     const m = this.device.monitor;
@@ -5066,169 +5068,345 @@ var monitorChannels = { power: ["\u529F\u7387", "W"], voltage: ["\u7535\u538B", 
 var channelKeys = Object.keys(monitorChannels);
 var monitorTime = (ms) => (ms / 1e3).toFixed(3) + " \u79D2";
 var displayLimit = (n) => Number(n.toPrecision(7));
+var completed = (c) => c.count - Number(c.above);
+var cacheKey = "meter.monitor.v2";
+var pageSize = 20;
 function mergeMonitorEvents(log, response) {
-  const { total, events } = response;
-  const first = total - events.length + 1;
-  events.forEach(([start, duration, peak], i) => {
-    if (first + i > log.total) log.rows.push([first + i, start, duration, peak]);
+  const { total, events, next = total } = response;
+  const first = next - events.length + 1;
+  if (!Number.isInteger(next) || next > total || first < 1 || response.next != null && first > log.total + 1) throw Error("\u5386\u53F2\u8BB0\u5F55\u5E8F\u53F7\u4E0D\u8FDE\u7EED");
+  events.forEach((event, i) => {
+    if (first + i > log.total) log.rows.push([first + i, ...event]);
   });
-  log.total = Math.max(total, log.total);
-  if (log.rows.length > 1e4) log.rows.splice(0, log.rows.length - 1e4);
+  log.total = Math.max(next, log.total);
+}
+function eventAt(m, logs, k, n) {
+  const c = m[k], log = logs[k];
+  if (c.active && n === c.count) return [n, ...c.active];
+  const row2 = log.rows[n - 1];
+  return row2?.[0] === n ? row2 : log.rows.find((r) => r[0] === n);
+}
+function monitorCsv(m, logs, keys = channelKeys) {
+  const rows = [];
+  for (const k of keys) {
+    const c = m[k], [name, unit] = monitorChannels[k];
+    if (logs[k].rows.length !== completed(c)) throw Error("\u5386\u53F2\u5C1A\u672A\u540C\u6B65\u5B8C\u6574");
+    const add = ([n, start, ms, peak, points, end], state4) => rows.push([
+      name,
+      n,
+      start,
+      end,
+      ms,
+      points,
+      peak,
+      unit,
+      c.limit == null ? "" : displayLimit(c.limit),
+      peak == null ? "" : Number((peak - c.limit).toPrecision(7)),
+      state4,
+      c.count,
+      c.over_samples,
+      c.over_ms,
+      c.peak,
+      m.samples
+    ]);
+    for (const r of logs[k].rows) add(r, "\u5DF2\u7ED3\u675F");
+    if (c.active) add([c.count, ...c.active], "\u8FDB\u884C\u4E2D");
+    if (!c.count) add([], c.limit == null ? "\u672A\u8BBE\u4E0A\u9650" : "\u65E0\u8D85\u9650");
+  }
+  rows.sort((a, b) => (a[2] ?? Infinity) - (b[2] ?? Infinity));
+  return [
+    "\u901A\u9053,\u4E8B\u4EF6\u7F16\u53F7,\u5F00\u59CB(ms),\u7ED3\u675F(ms),\u6301\u7EED(ms),\u8D85\u9650\u91C7\u6837\u70B9,\u4E8B\u4EF6\u5CF0\u503C,\u5355\u4F4D,\u4E0A\u9650,\u8D85\u51FA\u91CF,\u72B6\u6001,\u901A\u9053\u4E8B\u4EF6\u6570,\u901A\u9053\u8D85\u9650\u70B9\u6570,\u901A\u9053\u7D2F\u8BA1\u8D85\u9650(ms),\u901A\u9053\u6700\u9AD8\u503C,\u672C\u8F6E\u6709\u6548\u6837\u672C",
+    ...rows.map((r) => r.join(","))
+  ].join("\r\n");
+}
+var blockSize = 256;
+var blockKey = (id, k, i) => cacheKey + "." + id + "." + k + "." + i;
+function saveMonitor(storage, m, logs) {
+  const last = JSON.parse(storage.getItem(cacheKey) || "null");
+  const sizes = {};
+  for (const k of channelKeys) {
+    const rows = logs[k].rows;
+    sizes[k] = rows.length;
+    const from = last?.m.session === m.session ? Math.min(last.sizes[k], rows.length) : 0;
+    for (let p = Math.floor(from / blockSize); p * blockSize < rows.length && from < rows.length; p++)
+      storage.setItem(blockKey(m.session, k, p), JSON.stringify(rows.slice(p * blockSize, (p + 1) * blockSize)));
+  }
+  storage.setItem(cacheKey, JSON.stringify({ m, sizes }));
+  if (last && last.m.session !== m.session) for (const k of channelKeys) {
+    for (let i = 0; i * blockSize < last.sizes[k]; i++) storage.removeItem(blockKey(last.m.session, k, i));
+  }
+}
+function loadMonitor(storage) {
+  const saved = JSON.parse(storage.getItem(cacheKey) || "null");
+  if (!saved) return null;
+  const { m, sizes } = saved, logs = {};
+  for (const k of channelKeys) {
+    const rows = [];
+    if (!Number.isInteger(sizes[k]) || sizes[k] < 0 || sizes[k] > 13430 || !m[k]) return null;
+    for (let i = 0; i * blockSize < sizes[k]; i++) {
+      const block = JSON.parse(storage.getItem(blockKey(m.session, k, i)) || "null");
+      if (!block) return null;
+      rows.push(...block);
+    }
+    rows.length = Math.min(rows.length, sizes[k]);
+    if (rows.length !== sizes[k] || rows.some((r, i) => r[0] !== i + 1 || !r.every(Number.isFinite))) return null;
+    logs[k] = { rows, total: rows.length };
+  }
+  return { m, logs };
 }
 function mountMonitor(root, submit, report, getHistory) {
   root.innerHTML = `<h2 class="card-heading">\u672C\u6B21\u76D1\u6D4B <small class="subtle"></small></h2>
     <div class="monitor-grid">${Object.entries(monitorChannels).map(([key, [name, unit]]) => `<div><label>${name}\u4E0A\u9650 (${unit})<input type="number" step="any" min="0" name="${key}" placeholder="\u4EC5\u8BB0\u5F55\u5CF0\u503C"></label>
-       <span>\u6700\u9AD8${name}</span><b>\u2014</b>
-       <output>\u2014</output>
-       <dl><dt>\u8D85\u9650\u4E8B\u4EF6</dt><dd>\u2014</dd><dt>\u8D85\u9650\u91C7\u6837\u70B9</dt><dd>\u2014</dd><dt>\u7D2F\u8BA1\u8D85\u9650</dt><dd>\u2014</dd></dl>
+       <span>\u6700\u9AD8${name}</span><b>\u2014</b><output>\u2014</output>
+       <dl><dt>\u8D85\u9650\u4E8B\u4EF6</dt><dd><button class="event-link" aria-label="\u67E5\u770B${name}\u8D85\u9650\u4E8B\u4EF6"></button></dd>
+       <dt>\u8D85\u9650\u91C7\u6837\u70B9</dt><dd>\u2014</dd><dt>\u7D2F\u8BA1\u8D85\u9650</dt><dd>\u2014</dd></dl>
       </div>`).join("")}</div>
-    <p class="card-note">\u8FDE\u7EED\u8D85\u9650\u7B97 1 \u6B21\u4E8B\u4EF6\uFF0C\u671F\u95F4\u6BCF\u4E2A\u8D85\u9650\u70B9\u90FD\u8BA1\u6570\u3002\u529F\u7387\u3001\u7535\u6D41\u53D6\u7EDD\u5BF9\u503C\u3002\u4EC5\u7EDF\u8BA1\uFF0C\u4E0D\u89E6\u53D1\u5173\u65AD\u3002</p>
-    <div class="card-actions row"><button class="f-btn primary accent">\u5F00\u59CB\u8BA1\u6570</button>
-    <button class="f-btn">\u505C\u6B62\u8BA1\u6570</button><button class="f-btn">\u6E05\u7A7A\u672C\u6B21</button></div>
-    <details class="event-history"><summary>\u8D85\u9650\u5386\u53F2\u8BB0\u5F55</summary>
+    <p class="card-note">\u4ECE\u8D85\u8FC7\u4E0A\u9650\u5230\u56DE\u843D\u81F3\u4E0A\u9650\u6216\u4EE5\u4E0B\u7B97\u4E00\u6B21\u4E8B\u4EF6\u3002\u8FDE\u7EED\u8D85\u9650 100 \u4E2A\u91C7\u6837\u70B9\u4E5F\u53EA\u7B97 1 \u6B21\u3002\u529F\u7387\u3001\u7535\u6D41\u53D6\u7EDD\u5BF9\u503C\uFF0C\u4EC5\u7EDF\u8BA1\uFF0C\u4E0D\u89E6\u53D1\u5173\u65AD\u3002</p>
+    <div class="card-actions row">
+      <button class="f-btn primary accent">\u5F00\u59CB\u8BA1\u6570</button>
+      <button class="f-btn">\u505C\u6B62\u8BA1\u6570</button><button class="f-btn">\u6E05\u7A7A\u672C\u6B21</button>
+      <button class="f-btn">\u5BFC\u51FA\u4E09\u901A\u9053 CSV</button>
+    </div>
+    <p class="history-status subtle" role="status"></p>
+    <details class="event-history"><summary>\u8D85\u9650\u4E8B\u4EF6\u660E\u7EC6</summary>
       <div class="toolbar row">
         <select aria-label="\u5386\u53F2\u901A\u9053">${channelKeys.map((k) => `<option value="${k}">${monitorChannels[k][0]}</option>`).join("")}</select>
         <button class="f-btn">\u5BFC\u51FA\u6B64\u901A\u9053 CSV</button>
       </div>
       <p class="card-note"></p>
-      <div class="event-scroll"><table><thead><tr><th>\u4E8B\u4EF6</th><th>\u8DDD\u5F00\u59CB</th><th>\u6301\u7EED\u65F6\u957F</th><th>\u5CF0\u503C</th></tr></thead><tbody></tbody></table></div>
+      <div class="event-info"></div>
+      <div class="event-scroll"><table><thead><tr><th>\u4E8B\u4EF6\u7F16\u53F7</th><th>\u8DDD\u5F00\u59CB</th><th>\u6301\u7EED\u65F6\u957F</th><th>\u5CF0\u503C</th></tr></thead><tbody></tbody></table></div>
+      <div class="row event-pages"><button class="f-btn">\u6700\u65B0</button><button class="f-btn">\u8F83\u65B0</button>
+       <span></span><button class="f-btn">\u8F83\u65E9</button><button class="f-btn">\u6700\u65E9</button></div>
     </details>`;
-  const [start, stop2, reset, download2] = root.querySelectorAll("button");
+  const [start, stop2, reset, all2] = root.querySelectorAll(".card-actions button");
   const details = root.querySelector("details"), select = details.querySelector("select");
+  const [download2, newest, newer, older, oldest] = details.querySelectorAll("button");
   const tbody = details.querySelector("tbody"), note = details.querySelector("p");
+  const info = details.querySelector(".event-info"), pages = details.querySelector(".event-pages span");
+  const status = root.querySelector(".history-status");
   const rows = [...root.querySelectorAll(".monitor-grid > div")].map((el) => ({
     el,
     input: el.querySelector("input"),
     peak: el.querySelector("b"),
     state: el.querySelector("output"),
-    stats: el.querySelectorAll("dd")
+    stats: el.querySelectorAll("dd"),
+    link: el.querySelector("button")
   }));
-  let current2, busy = false, synced = false, connected = false, valid = false;
-  let logs = {}, session, fetching = false, nextFetch = 0, lastDraw = "";
-  const completed = (c) => c.count - Number(c.above);
+  let current2, busy = false, synced = false, connected = false, valid = false, demo = false;
+  let logs = {}, session, fetching = false, nextFetch = 0, lastDraw = "", anchor = 0, selected = 0;
+  let cacheFailed = false, lastSave = 0, savedVersion = "";
   const write = (el, text) => {
     if (el.textContent !== text) el.textContent = text;
   };
+  const pending2 = (k) => current2 && logs[k] && completed(current2[k]) > logs[k].total;
+  const incomplete = (k) => !current2 || !logs[k] || completed(current2[k]) !== logs[k].rows.length;
+  const displayChannel = () => {
+    anchor = selected = 0;
+    lastDraw = "";
+    drawHistory();
+  };
+  function cache(force = false) {
+    if (!current2?.capacity || demo || session == null) return;
+    const version = [session, current2.samples, current2.running, ...channelKeys.map((k) => logs[k].total)].join("/");
+    if (version === savedVersion || !force && current2.running && performance.now() - lastSave < 500) return;
+    try {
+      saveMonitor(localStorage, current2, logs);
+      savedVersion = version;
+      cacheFailed = false;
+    } catch {
+      cacheFailed = true;
+    }
+    lastSave = performance.now();
+  }
+  window.addEventListener("pagehide", () => cache(true));
+  function restore() {
+    try {
+      const saved = loadMonitor(localStorage);
+      if (!saved) return;
+      current2 = saved.m;
+      session = current2.session;
+      logs = saved.logs;
+      select.value = channelKeys.find((k) => current2[k].limit != null) || "power";
+    } catch {
+      cacheFailed = true;
+    }
+  }
+  restore();
   async function syncHistory() {
-    if (fetching || !connected || session == null || performance.now() < nextFetch) return;
+    if (fetching || !connected || session == null || performance.now() < nextFetch || !channelKeys.some(pending2)) return;
     const batch = logs;
     fetching = true;
     try {
       for (const channel of channelKeys) {
         if (logs !== batch || !connected) break;
+        if (!pending2(channel)) continue;
         const log = batch[channel];
-        if (completed(current2[channel]) <= log.total) continue;
-        const data = await getHistory({ channel, session, since: log.total });
+        const data = await getHistory({ channel, session, since: log.total, paged: true });
         if (logs !== batch || data.session !== session) break;
         mergeMonitorEvents(log, data);
         log.error = false;
       }
     } catch {
-      if (logs === batch) for (const key of channelKeys) {
-        if (current2 && completed(current2[key]) > logs[key].total) logs[key].error = true;
+      if (logs === batch) {
+        for (const k of channelKeys) if (pending2(k)) logs[k].error = true;
       }
     } finally {
       fetching = false;
-      if (logs === batch) nextFetch = performance.now() + 500;
-      drawHistory();
+      if (logs === batch) {
+        nextFetch = performance.now() + (channelKeys.some((k) => logs[k].error) ? 800 : channelKeys.some(pending2) ? 0 : 350);
+        cache(true);
+        drawHistory();
+        if (connected && channelKeys.some(pending2)) setTimeout(syncHistory, Math.max(10, nextFetch - performance.now() + 5));
+      }
     }
   }
   function drawHistory() {
+    const m = current2;
+    const missing = channelKeys.some(incomplete);
+    all2.disabled = !m?.samples || missing;
+    const count = channelKeys.reduce((s, k) => s + (logs[k]?.rows.length || 0), 0);
+    const total = m ? channelKeys.reduce((s, k) => s + completed(m[k]), 0) : 0;
+    const warning = m?.storage_error ? "\u8BBE\u5907\u5B58\u50A8\u5F02\u5E38\uFF0C\u8BF7\u7ACB\u5373\u5BFC\u51FA\u5DF2\u6709\u8BB0\u5F55\u3002" : m?.full ? "\u4E8B\u4EF6\u5B58\u50A8\u5DF2\u6EE1\uFF0C\u672C\u8F6E\u5DF2\u505C\u6B62\uFF0C\u8BF7\u5148\u5BFC\u51FA\u3002" : m?.interrupted ? "\u8BBE\u5907\u66FE\u91CD\u542F\uFF0C\u672C\u8F6E\u5DF2\u4E2D\u6B62\uFF0C\u663E\u793A\u6062\u590D\u7684\u8BB0\u5F55\u3002" : "";
+    const sync = !m ? "" : session == null ? "\u8BF7\u66F4\u65B0\u8BBE\u5907\u56FA\u4EF6\u3002" : !connected ? "\u79BB\u7EBF\u526F\u672C\uFF0C\u91CD\u65B0\u8FDE\u63A5\u540E\u53EF\u8865\u9F50\u65B0\u4E8B\u4EF6\u3002" : channelKeys.some((k) => logs[k]?.error) ? "\u5386\u53F2\u540C\u6B65\u5931\u8D25\uFF0C\u6B63\u5728\u91CD\u8BD5\u3002" : missing ? `\u6B63\u5728\u540C\u6B65 ${count} / ${total} \u6761\u5DF2\u7ED3\u675F\u4E8B\u4EF6\u3002` : m.samples ? `\u5DF2\u540C\u6B65 ${count} \u6761\u5DF2\u7ED3\u675F\u4E8B\u4EF6\u3002\u70B9\u51FB\u4E8B\u4EF6\u6B21\u6570\u53EF\u67E5\u770B\u8BE6\u60C5\u3002` : "";
+    write(status, warning + sync + (cacheFailed ? " \u6D4F\u89C8\u5668\u7F13\u5B58\u4E0D\u53EF\u7528\uFF0C\u8BF7\u4FDD\u6301\u8FDE\u63A5\u5E76\u5BFC\u51FA\u3002" : ""));
     if (!details.open) return;
-    const key = select.value, log = logs[key], c = current2?.[key];
-    const pending2 = log && c && completed(c) > log.total;
-    const count = (log?.rows.length ?? 0) + Number(!!c?.active);
-    download2.disabled = !connected || !count || !!pending2;
-    const signature = [key, session, log?.total, c?.count, c?.active, log?.error, connected].join("/");
+    const key = select.value, log = logs[key], c = m?.[key];
+    download2.disabled = !c?.count || incomplete(key);
+    const signature = [key, session, log?.total, c?.count, c?.active, connected, anchor, selected].join("/");
     if (lastDraw === signature) return;
     lastDraw = signature;
-    const missing = log ? log.total - log.rows.length : 0;
-    const hint = !connected ? "\u672A\u8FDE\u63A5" : session == null ? "\u6B64\u56FA\u4EF6\u4E0D\u652F\u6301\u5386\u53F2\uFF0C\u8BF7\u5347\u7EA7" : pending2 ? log.error ? "\u8BFB\u53D6\u5931\u8D25\uFF0C\u6B63\u5728\u91CD\u8BD5" : "\u540C\u6B65\u4E2D\u2026" : !count ? "\u6B64\u901A\u9053\u6682\u65E0\u8D85\u9650\u4E8B\u4EF6" : `\u5DF2\u8BB0\u5F55 ${count} \u6B21${missing ? "\uFF0C\u6709 " + missing + " \u6B21\u8F83\u65E9\u4E8B\u4EF6\u672A\u4FDD\u7559" : ""}\u3002${count > 64 ? "\u8868\u683C\u663E\u793A\u6700\u8FD1 64 \u6B21\uFF0C\u5BFC\u51FA\u53EF\u67E5\u770B\u5DF2\u8BB0\u5F55\u7684\u5168\u90E8\u4E8B\u4EF6\u3002" : ""}`;
-    write(note, hint);
-    const list = log && c ? log.rows.slice(c.active ? -63 : -64).reverse() : [];
-    if (c?.active) list.unshift([c.count, ...c.active, true]);
+    const n = log?.rows.length ?? 0, active = !!c?.active, size = n + Number(active);
+    const end = Math.min(anchor || size, size), begin = Math.max(0, end - pageSize);
+    newest.disabled = newer.disabled = end >= size;
+    oldest.disabled = older.disabled = begin === 0;
+    write(pages, size ? `${begin + 1}\u2013${end} / ${size}` : "0 / 0");
+    write(note, !size ? "\u6B64\u901A\u9053\u6682\u65E0\u5DF2\u540C\u6B65\u7684\u4E8B\u4EF6\u3002" : "\u70B9\u51FB\u7F16\u53F7\u67E5\u770B\u8BE6\u60C5\u3002\u6240\u6709\u65F6\u95F4\u4ECE\u672C\u8F6E\u5F00\u59CB\u7B97\u8D77\u3002");
+    const list = log ? log.rows.slice(begin, Math.min(n, end)).reverse() : [];
+    if (active && end > n) list.unshift([c.count, ...c.active]);
+    const focus = selected && log ? eventAt(m, logs, key, selected) : list[0];
+    const [name, unit] = monitorChannels[key];
+    info.hidden = !focus;
+    if (focus) {
+      const [id, t, ms, peak, points, finish] = focus;
+      const open = active && id === c.count;
+      const until = open ? connected ? "\u8FDB\u884C\u4E2D" : "\u65AD\u5F00\u65F6\u8FDB\u884C\u4E2D" : monitorTime(finish ?? t + ms);
+      write(info, `${name}\u4E8B\u4EF6 #${id}\u3000${monitorTime(t)} \u2192 ${until}
+\u6301\u7EED ${monitorTime(ms)} \xB7 ${points ?? "\u2014"} \u4E2A\u8D85\u9650\u70B9 \xB7 \u4E0A\u9650 ${displayLimit(c.limit)} ${unit}
+\u5CF0\u503C ${peak.toFixed(4)} ${unit} \xB7 \u8D85\u51FA ${(peak - c.limit).toFixed(4)} ${unit}`);
+    }
     const fragment = document.createDocumentFragment();
-    for (const [n, t, ms, peak, open] of list) {
+    for (const [id, t, ms, peak] of list) {
       const tr = document.createElement("tr");
-      for (const text of [n + (open ? " \xB7 \u8FDB\u884C\u4E2D" : ""), monitorTime(t), monitorTime(ms), peak.toFixed(4) + " " + monitorChannels[key][1]]) {
-        const td = document.createElement("td");
-        td.textContent = text;
-        tr.append(td);
-      }
+      const btn = document.createElement("button");
+      btn.className = "event-link";
+      btn.textContent = "#" + id + (active && id === c.count ? " \xB7 \u8FDB\u884C\u4E2D" : "");
+      btn.setAttribute("aria-pressed", String(focus?.[0] === id));
+      tr.insertCell().append(btn);
+      tr.onclick = () => {
+        selected = id;
+        drawHistory();
+      };
+      for (const text of [monitorTime(t), monitorTime(ms), peak.toFixed(4) + " " + unit]) tr.insertCell().textContent = text;
       fragment.append(tr);
     }
     tbody.replaceChildren(fragment);
   }
-  select.onchange = details.ontoggle = drawHistory;
-  download2.onclick = () => {
-    const key = select.value, c = current2[key], [name, unit] = monitorChannels[key];
-    const data = logs[key].rows.map((r) => [...r, "\u5DF2\u7ED3\u675F"]);
-    if (c.active) data.push([c.count, ...c.active, "\u8FDB\u884C\u4E2D"]);
-    const header2 = `\u4E8B\u4EF6\u7F16\u53F7,\u8DDD\u5F00\u59CB(ms),\u6301\u7EED\u65F6\u957F(ms),${name}\u5CF0\u503C(${unit}),\u72B6\u6001,\u4E0A\u9650(${unit})`;
-    const csv = [header2, ...data.map((row2) => [...row2, displayLimit(c.limit)].join(","))].join("\r\n");
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
-    link.download = `monitor-${session}-${key}.csv`;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(link.href), 5e3);
+  function move(delta) {
+    const k = select.value, size = (logs[k]?.rows.length || 0) + Number(!!current2?.[k].active);
+    anchor = Math.min(size, Math.max(pageSize, (anchor || size) + delta));
+    if (anchor === size) anchor = 0;
+    selected = 0;
+    drawHistory();
+    details.querySelector(".event-scroll").scrollTop = 0;
+  }
+  newest.onclick = () => move(Infinity);
+  newer.onclick = () => move(pageSize);
+  older.onclick = () => move(-pageSize);
+  oldest.onclick = () => move(-Infinity);
+  select.onchange = displayChannel;
+  details.ontoggle = drawHistory;
+  for (const { link, input } of rows) link.onclick = () => {
+    select.value = input.name;
+    details.open = true;
+    displayChannel();
+    details.scrollIntoView({ block: "center" });
   };
-  function render2(m, online = true, sampleValid = true) {
+  function exportFile(keys) {
+    try {
+      const csv = monitorCsv(current2, logs, keys);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob(["\uFEFF" + csv], { type: "text/csv;charset=utf-8" }));
+      a.download = `monitor-${session}-${keys.length === 1 ? keys[0] : "all"}.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5e3);
+    } catch (e) {
+      report(e);
+    }
+  }
+  download2.onclick = () => exportFile([select.value]);
+  all2.onclick = () => exportFile(channelKeys);
+  function render2(m, online = true, sampleValid = true, simulation = false) {
+    if (!online && connected) cache(true);
+    if (!online) m = current2;
+    if (online) demo = simulation;
     connected = online;
     valid = sampleValid;
+    const changed = m?.session !== session;
+    const stopped = current2?.running && !m?.running;
     current2 = m;
     const running = !!m?.running;
     const locked = !online || busy || !m;
-    start.disabled = locked || running;
+    start.disabled = locked || running || !!m?.storage_error;
     stop2.disabled = locked || !running;
     reset.disabled = locked || running || !m?.samples;
-    const changed = m?.session !== session;
     if (changed) {
       session = m?.session;
-      logs = session == null ? {} : Object.fromEntries(channelKeys.map((key) => [key, { total: 0, rows: [] }]));
-      nextFetch = 0;
+      logs = session == null ? {} : Object.fromEntries(channelKeys.map((k) => [k, { total: 0, rows: [] }]));
+      nextFetch = anchor = selected = 0;
       lastDraw = "";
-      if (m) select.value = channelKeys.find((key) => m[key].limit != null) || "power";
+      if (m) select.value = channelKeys.find((k) => m[k].limit != null) || "power";
     }
-    write(root.querySelector("small"), !online ? "\u672A\u8FDE\u63A5" : !m ? "\u8BF7\u5347\u7EA7\u8BBE\u5907\u56FA\u4EF6" : (running ? "\u8BA1\u6570\u4E2D" : m.samples ? "\u5DF2\u505C\u6B62" : "\u5F85\u5F00\u59CB") + " \xB7 " + m.samples + " \u4E2A\u6709\u6548\u6837\u672C" + (session == null ? " \xB7 \u5347\u7EA7\u56FA\u4EF6\u53EF\u67E5\u770B\u65F6\u957F\u53CA\u5386\u53F2" : ""));
-    for (const { el, input, peak, state: state4, stats } of rows) {
+    write(root.querySelector("small"), !m ? "\u672A\u8FDE\u63A5" : (!online ? "\u79BB\u7EBF" : running ? "\u8BA1\u6570\u4E2D" : m.samples ? "\u5DF2\u505C\u6B62" : "\u5F85\u5F00\u59CB") + " \xB7 " + m.samples + " \u4E2A\u6709\u6548\u6837\u672C");
+    for (const { el, input, peak, state: state4, stats, link } of rows) {
       const c = m?.[input.name], unit = monitorChannels[input.name][1];
-      input.disabled = busy || running;
+      input.disabled = busy || running || !online;
       if (m && (running || !synced || changed && m.samples)) {
         const value = c.limit == null ? "" : String(displayLimit(c.limit));
         if (input.value !== value) input.value = value;
       }
       write(peak, m?.samples ? c.peak.toFixed(4) + " " + unit : "\u2014");
       const enabled = c?.limit != null;
-      const status = !online ? "\u672A\u8FDE\u63A5" : !enabled ? "\u672A\u8BBE\u4E0A\u9650" : !running ? "\u5DF2\u505C\u6B62" : !m.samples || !valid ? "\u7B49\u5F85\u6709\u6548\u91C7\u6837" : c.above ? "\u8D85\u9650\u4E2D" : "\u6B63\u5E38";
-      write(state4, status + (enabled ? " \xB7 \u4E0A\u9650 " + displayLimit(c.limit) + " " + unit : ""));
-      el.classList.toggle("above", status === "\u8D85\u9650\u4E2D");
-      el.classList.toggle("normal", status === "\u6B63\u5E38");
-      write(stats[0], enabled ? c.count + " \u6B21" : "\u2014");
+      const label = !online ? "\u79BB\u7EBF" : !enabled ? "\u672A\u8BBE\u4E0A\u9650" : !running ? "\u5DF2\u505C\u6B62" : !m.samples || !valid ? "\u7B49\u5F85\u6709\u6548\u91C7\u6837" : c.above ? "\u8D85\u9650\u4E2D" : "\u6B63\u5E38";
+      write(state4, label + (enabled ? " \xB7 \u4E0A\u9650 " + displayLimit(c.limit) + " " + unit : ""));
+      el.classList.toggle("above", label === "\u8D85\u9650\u4E2D");
+      el.classList.toggle("normal", label === "\u6B63\u5E38");
+      link.disabled = !enabled;
+      write(link, enabled ? c.count + " \u6B21 \u203A" : "\u2014");
       write(stats[1], enabled && c.over_samples != null ? c.over_samples + " \u70B9" : "\u2014");
       write(stats[2], enabled && c.over_ms != null ? monitorTime(c.over_ms) : "\u2014");
     }
     synced = !!m;
+    if (online) cache(changed || stopped);
     drawHistory();
     syncHistory();
   }
   async function send(action2) {
     const body = { action: action2 };
-    if (action2 === "start") {
-      for (const { input } of rows) {
-        if (!input.reportValidity()) return;
-        if (input.value !== "") body[input.name] = input.valueAsNumber;
-      }
+    if (action2 === "start") for (const { input } of rows) {
+      if (!input.reportValidity()) return;
+      if (input.value !== "") body[input.name] = input.valueAsNumber;
     }
     if (action2 !== "stop" && current2?.samples && !window.confirm(action2 === "start" ? "\u5F00\u59CB\u65B0\u4E00\u8F6E\u4F1A\u66FF\u6362\u4E0A\u6B21\u7ED3\u679C\u548C\u5386\u53F2\uFF0C\u7EE7\u7EED\u5417\uFF1F" : "\u6E05\u7A7A\u672C\u6B21\u76D1\u6D4B\u548C\u5386\u53F2\uFF1F\u7D2F\u8BA1\u7535\u80FD\u4FDD\u6301\u4E0D\u53D8\u3002")) return;
     busy = true;
-    render2(current2, connected, valid);
+    render2(current2, connected, valid, demo);
     try {
       await submit(body);
     } catch (error) {
       report(error);
     } finally {
       busy = false;
-      render2(current2, connected, valid);
+      render2(current2, connected, valid, demo);
     }
   }
   start.onclick = () => send("start");
@@ -13052,9 +13230,9 @@ any other hardware connected to IOs.`);
       while (imageOffset < image.length) {
         this.debug("Write loop " + address2 + " " + seq + " " + blocks);
         this.info("Writing at 0x" + (address2 + (options.compress ? totalLenUncompressed : bytesSent)).toString(16) + "... (" + Math.floor(100 * (seq + 1) / blocks) + "%)");
-        const blockSize = Math.min(this.FLASH_WRITE_SIZE, image.length - imageOffset);
-        const block = image.slice(imageOffset, imageOffset + blockSize);
-        const isLastBlock = imageOffset + blockSize >= image.length;
+        const blockSize2 = Math.min(this.FLASH_WRITE_SIZE, image.length - imageOffset);
+        const block = image.slice(imageOffset, imageOffset + blockSize2);
+        const isLastBlock = imageOffset + blockSize2 >= image.length;
         if (options.compress) {
           const lenUncompressedPrevious = totalLenUncompressed;
           inflate2.push(block, isLastBlock);
@@ -13089,7 +13267,7 @@ any other hardware connected to IOs.`);
           }
         }
         bytesSent += block.length;
-        imageOffset += blockSize;
+        imageOffset += blockSize2;
         seq++;
         if (options.reportProgress)
           options.reportProgress(i, bytesSent, totalBytes);
@@ -15305,7 +15483,7 @@ function mountPages(app, ScopeController2) {
       wasSampling = cal.sampling;
       buttons();
     }
-    renderMonitor(point?.monitor, app.online, point?.valid && point.sensorOnline);
+    renderMonitor(point?.monitor, app.online, point?.valid && point.sensorOnline, point?.transportSource === "demo");
     if (!readings[page]?.length) return;
     const values = telemetry(point, app.settings, app.calibration);
     if (page === "wireless") Object.assign(values, radio.render(point));

@@ -350,6 +350,7 @@ void TestStatusJson()
       "\"channel\":1,\"mac\":\"00:00:00:00:00:00\",\"ssid\":\"a\\\"b\\\\c\","
       "\"rssi\":0,\"sta_clients\":0,\"ap_running\":false,\"http_running\":false,"
       "\"espnow_ready\":false,\"monitor\":{\"running\":false,\"samples\":0,\"session\":0,"
+      "\"capacity\":13430,\"full\":false,\"interrupted\":false,\"storage_error\":false,"
       "\"power\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false,\"over_samples\":"
       "0,\"over_ms\":0},"
       "\"voltage\":{\"limit\":null,\"peak\":0,\"count\":0,\"above\":false,\"over_"
@@ -387,6 +388,13 @@ void TestMonitorHistory()
   for (size_t i = 0; i < n; ++i)
     if (buf[i] == '[') ++tuples;
   EXPECT_EQ(tuples, MONITOR_HISTORY_SIZE + 1);
+  const char page[] = R"({"channel":"voltage","session":7,"paged":true,"since":0})";
+  n = FormatMonitorHistory(f, page, sizeof(page) - 1, 9, buf, sizeof(buf));
+  EXPECT_TRUE(n > 0 && n < sizeof(buf));
+  EXPECT_TRUE(std::strstr(buf, R"("total":100,"next":40)") != nullptr);
+  const char tail[] = R"({"channel":"voltage","session":7,"paged":true,"since":80})";
+  n = FormatMonitorHistory(f, tail, sizeof(tail) - 1, 9, buf, sizeof(buf));
+  EXPECT_TRUE(n > 0 && std::strstr(buf, R"("next":100)") != nullptr);
   const char stale[] = R"({"channel":"voltage","session":6})";
   EXPECT_EQ(FormatMonitorHistory(f, stale, sizeof(stale) - 1, 0, buf, sizeof(buf)), 0U);
   std::strcpy(buf, R"({"channel":"voltage","session":7,"since":100})");

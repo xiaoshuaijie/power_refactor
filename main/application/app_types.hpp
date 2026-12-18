@@ -649,6 +649,7 @@ struct MonitorLimits
 
 // Only completed intervals enter the ring. Publish the open interval in status.
 static constexpr size_t MONITOR_HISTORY_SIZE = 64U;
+static constexpr uint32_t MONITOR_CAPACITY = 79U * 170U;
 enum class MonitorInput : uint8_t
 {
   POWER,
@@ -662,6 +663,8 @@ struct MonitorEvent
   uint32_t start_ms = 0;
   uint32_t duration_ms = 0;
   float peak = 0.f;
+  uint32_t points = 0;
+  uint32_t end_ms = 0;
 };
 
 struct MonitorChannel
@@ -684,7 +687,11 @@ struct MonitorChannel
 struct MonitorSession
 {
   bool running = false;
-  uint32_t session = 0;  // Device uptime at start, also the origin for event timestamps.
+  bool full = false;
+  bool interrupted = false;
+  bool storage_error = false;
+  uint32_t session = 0;  // Session token, independent of the device uptime.
+  uint32_t origin_ms = 0;
   uint32_t samples = 0;
   MonitorLimits limits{};
   MonitorChannel power{}, voltage{}, current{};
@@ -1099,6 +1106,7 @@ class IAppFacade
 
   /// @brief 无锁读取最新功率计状态快照 / Lock-free read of latest PowerSnapshot.
   virtual PowerSnapshot GetPowerSnapshot() const = 0;
+  virtual void CheckpointMonitor() {}
   virtual MonitorEvent GetMonitorEvent(MonitorInput input, uint32_t number) const = 0;
 
   /// @brief 无锁读取最新极值波形快照到调用方缓冲（避免大结构体占栈）。

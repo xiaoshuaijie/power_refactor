@@ -4,6 +4,7 @@ idf_component_register(
     "../User/app_main.cpp"
     "application/sensor_adapter.cpp"
     "application/power_control.cpp"
+    "application/monitor_archive.cpp"
     "application/input_buzzer.cpp"
     "application/settings_store.cpp"
     "application/power_meter_app.cpp"

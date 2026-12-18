@@ -256,9 +256,19 @@ MonitorEvent PowerControl::GetMonitorEvent(MonitorInput input,
   return history_[static_cast<size_t>(input)][number % MONITOR_HISTORY_SIZE].Get();
 }
 
+void PowerControl::FinishMonitor()
+{
+  CloseEvent(MonitorInput::POWER, monitor_.power);
+  CloseEvent(MonitorInput::VOLTAGE, monitor_.voltage);
+  CloseEvent(MonitorInput::CURRENT, monitor_.current);
+  monitor_.running = false;
+}
+
 void PowerControl::CloseEvent(MonitorInput input, MonitorChannel& channel)
 {
   if (!channel.above) return;
+  channel.active.end_ms = monitor_tick_ - monitor_.origin_ms;
+  if (channel.count == MONITOR_CAPACITY) monitor_.full = true;
   history_[static_cast<size_t>(input)][channel.count % MONITOR_HISTORY_SIZE].Store(
       channel.active);
   channel.above = false;
@@ -294,9 +304,11 @@ void PowerControl::Observe(MonitorInput input, MonitorChannel& c, float value,
   ++c.over_samples;
   if (!c.above)
   {
-    c.active = {monitor_.session, ++c.count, monitor_tick_ - monitor_.session, 0U, value};
+    c.active = {monitor_.session, ++c.count, monitor_tick_ - monitor_.origin_ms, 0U,
+                value};
     c.above = true;
   }
+  ++c.active.points;
   if (value > c.active.peak) c.active.peak = value;
 }
 
@@ -318,6 +330,7 @@ void PowerControl::ProcessSample(const SamplePacket& pkt, uint32_t now_ms)
               limits.voltage);
       Observe(MonitorInput::CURRENT, monitor_.current, std::fabs(pkt.sample.current_a),
               limits.current);
+      if (monitor_.full) FinishMonitor();
     }
   }
 
@@ -827,7 +840,8 @@ CommandResult PowerControl::ExecuteCommand(const ControlCommand& cmd,
       if (monitor_.running) return CommandResult::REJECTED_NOT_READY;
       monitor_ = {};
       monitor_.limits = cmd.limits;
-      monitor_.session = monitor_tick_ = now_ms;
+      monitor_.session = cmd.param_u32 ? cmd.param_u32 : now_ms;
+      monitor_.origin_ms = monitor_tick_ = now_ms;
       monitor_valid_ = false;
       monitor_.running = true;
       return CommandResult::OK;
@@ -836,10 +850,7 @@ CommandResult PowerControl::ExecuteCommand(const ControlCommand& cmd,
       if (monitor_.running)
       {
         AdvanceMonitor(now_ms, false);
-        CloseEvent(MonitorInput::POWER, monitor_.power);
-        CloseEvent(MonitorInput::VOLTAGE, monitor_.voltage);
-        CloseEvent(MonitorInput::CURRENT, monitor_.current);
-        monitor_.running = false;
+        FinishMonitor();
       }
       return CommandResult::OK;
 

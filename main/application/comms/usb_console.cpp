@@ -151,6 +151,9 @@ void Writer::AppendMonitor(const MonitorSession& m) noexcept
 {
   Append(",\"monitor\":{\"running\":%s,\"samples\":%u,\"session\":%u", Bool(m.running),
          static_cast<unsigned>(m.samples), static_cast<unsigned>(m.session));
+  Append(",\"capacity\":%u,\"full\":%s,\"interrupted\":%s,\"storage_error\":%s",
+         static_cast<unsigned>(MONITOR_CAPACITY), Bool(m.full), Bool(m.interrupted),
+         Bool(m.storage_error));
   const auto channel = [&](const char* name, float limit, const MonitorChannel& c)
   {
     Append(",\"%s\":{\"limit\":", name);
@@ -162,9 +165,9 @@ void Writer::AppendMonitor(const MonitorSession& m) noexcept
            static_cast<double>(c.peak), static_cast<unsigned>(c.count), Bool(c.above),
            static_cast<unsigned>(c.over_samples), static_cast<unsigned>(c.over_ms));
     if (c.above)
-      Append(",\"active\":[%u,%u,%.9g]", static_cast<unsigned>(c.active.start_ms),
+      Append(",\"active\":[%u,%u,%.9g,%u]", static_cast<unsigned>(c.active.start_ms),
              static_cast<unsigned>(c.active.duration_ms),
-             static_cast<double>(c.active.peak));
+             static_cast<double>(c.active.peak), static_cast<unsigned>(c.active.points));
     Append("}");
   };
   channel("power", m.limits.power, m.power);
@@ -372,19 +375,32 @@ size_t FormatMonitorHistory(const IAppFacade& facade, const char* line, size_t l
   const auto& c = m.Channel(input);
   const uint32_t total = c.count - (c.above ? 1U : 0U);
   if (since > total) return 0;
-  if (total - since > MONITOR_HISTORY_SIZE) since = total - MONITOR_HISTORY_SIZE;
+  // Legacy clients expect the tail. New clients request contiguous pages from since.
+  bool paged = false;
+  (void)json::ExtractBool(line, len, "paged", paged);
+  constexpr uint32_t page_size = 40U;
+  if (!paged && total - since > MONITOR_HISTORY_SIZE)
+    since = total - MONITOR_HISTORY_SIZE;
+  const uint32_t end = paged && total - since > page_size ? since + page_size : total;
   json::Writer w(out, cap);
   w.Append(
-      "{\"v\":1,\"request_id\":%u,\"ok\":true,\"session\":%u,\"total\":%u,\"events\":[",
+      "{\"v\":1,\"request_id\":%u,\"ok\":true,\"session\":%u,\"total\":%u,\"next\":%u,"
+      "\"events\":[",
       static_cast<unsigned>(id), static_cast<unsigned>(session),
-      static_cast<unsigned>(total));
-  for (uint32_t i = since; i < total; ++i)
+      static_cast<unsigned>(total), static_cast<unsigned>(end));
+  for (uint32_t i = since; i < end; ++i)
   {
     const MonitorEvent e = facade.GetMonitorEvent(input, i + 1);
     // The writer can wrap the ring while we're serializing. Never mix sessions or slots.
     if (e.session != session || e.number != i + 1) return 0;
-    w.Append("%s[%u,%u,%.9g]", i == since ? "" : ",", static_cast<unsigned>(e.start_ms),
-             static_cast<unsigned>(e.duration_ms), static_cast<double>(e.peak));
+    if (paged)
+      w.Append("%s[%u,%u,%.9g,%u,%u]", i == since ? "" : ",",
+               static_cast<unsigned>(e.start_ms), static_cast<unsigned>(e.duration_ms),
+               static_cast<double>(e.peak), static_cast<unsigned>(e.points),
+               static_cast<unsigned>(e.end_ms));
+    else
+      w.Append("%s[%u,%u,%.9g]", i == since ? "" : ",", static_cast<unsigned>(e.start_ms),
+               static_cast<unsigned>(e.duration_ms), static_cast<double>(e.peak));
   }
   w.Append("]}\n");
   return w.Size();
@@ -1657,6 +1673,7 @@ size_t UsbConsoleProcessor::ProcessLine(const char* line, size_t len, IAppFacade
 
     case ParsedCmdKind::STREAM_SET:
     {
+      if (parsed.stream_mode == StreamMode::OFF) facade.CheckpointMonitor();
       stream_mode_ = parsed.stream_mode;
       stream_interval_ms_ = parsed.stream_interval_ms;
       last_stream_ms_ = facade.NowMs();

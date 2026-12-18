@@ -12,6 +12,7 @@
 #include "input_buzzer.hpp"
 #include "latest_snapshot.hpp"
 #include "libxr.hpp"
+#include "monitor_archive.hpp"
 #include "mutex.hpp"
 #include "power_control.hpp"
 #include "pwm.hpp"
@@ -93,8 +94,13 @@ class PowerMeterApp final : public IAppFacade
   PowerSnapshot GetPowerSnapshot() const override;
   MonitorEvent GetMonitorEvent(MonitorInput input, uint32_t number) const override
   {
-    return power_control_.GetMonitorEvent(input, number);
+    const auto event = power_control_.GetMonitorEvent(input, number);
+    if (event.number == number &&
+        event.session == power_control_.GetSnapshot().monitor.session)
+      return event;
+    return archive_.Read(input, number);
   }
+  void CheckpointMonitor() override;
   void GetWaveformSnapshot(WaveformSnapshot& out) const override;
   SettingsData GetSettings() const override;
   NetStatus GetNetStatus() const override;
@@ -163,6 +169,11 @@ class PowerMeterApp final : public IAppFacade
   std::atomic<bool> pending_energy_reset_{false};
 
   PowerControl power_control_;
+  MonitorArchive archive_{};
+  LibXR::Thread archive_thread_{};
+  LibXR::Mutex monitor_commands_{};
+  static void ArchiveTask(PowerMeterApp* self);
+  CommandResult SubmitControl(const ControlCommand& cmd);
   InputBuzzer input_buzzer_;
 
   AtomicSlotQueue<UiEvent, 24U> ui_event_queue_{};
