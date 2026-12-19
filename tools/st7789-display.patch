@@ -1,0 +1,112 @@
+diff --git a/ST7789.hpp b/ST7789.hpp
+index 4212a8f..0d7fda5 100644
+--- a/ST7789.hpp
++++ b/ST7789.hpp
+@@ -209,8 +209,8 @@ class ST7789
+   }
+
+   /**
+-   * @brief 帧间切换显示方向并更新窗口偏移。
+-   *        Change display orientation between frames and update RAM offsets.
++   * @brief 帧间切换方向。写入失败后需调用 Init() 恢复。
++   *        Rotate between frames. Call Init() after a failed MADCTL transfer.
+    *
+    * @param rotation 目标方向。
+    *                 Target orientation.
+@@ -235,8 +235,9 @@ class ST7789
+    * @brief 控制休眠状态。
+    *        Enter or exit controller sleep mode.
+    *
+-   * @param sleep true 进入休眠，false 退出休眠（退出含 120 ms 等待）。
+-   *              True to enter sleep, false to wake (includes 120 ms delay on wake).
++   * @param sleep true 进入休眠，false 退出休眠（进入等待至少 5 ms，退出等待至少 120
++   * ms）。 True to enter sleep, false to wake (wait at least 5 ms on entry, 120 ms on
++   * wake).
+    * @return 成功返回 OK；未初始化返回 STATE_ERR；否则返回 SPI 错误码。
+    *         OK on success; STATE_ERR if not ready; SPI error otherwise.
+    */
+@@ -247,9 +248,10 @@ class ST7789
+       return LibXR::ErrorCode::STATE_ERR;
+     }
+     const LibXR::ErrorCode EC = SendCommand(sleep ? CMD_SLPIN : CMD_SLPOUT);
+-    if (EC == LibXR::ErrorCode::OK && !sleep)
++    if (EC == LibXR::ErrorCode::OK)
+     {
+-      LibXR::Thread::Sleep(120);
++      // SLPIN/SLPOUT require a quiet interval even across a scheduler tick boundary.
++      LibXR::Thread::Sleep(sleep ? 6u : 121u);
+     }
+     return EC;
+   }
+@@ -393,24 +395,41 @@ class ST7789
+       return ec;
+     }
+
+-    uint8_t tile[FILL_TILE_BYTES] = {};
+-    const uint8_t HI = static_cast<uint8_t>(rgb565 >> 8);
+-    const uint8_t LO = static_cast<uint8_t>(rgb565 & 0xFFu);
+-    for (size_t i = 0; i < FILL_TILE_BYTES; i += 2u)
++    size_t remaining = static_cast<size_t>(width) * height * 2u;
++    cs_->Write(false);
++    const uint8_t opcode = CMD_RAMWR;
++    ec = SendBytes(false, &opcode, 1u);
++    if (ec == LibXR::ErrorCode::OK)
+     {
+-      tile[i] = HI;
+-      tile[i + 1u] = LO;
++      dc_->Write(true);
+     }
+-
+-    size_t remaining = static_cast<size_t>(width) * static_cast<size_t>(height) * 2u;
+-    cs_->Write(false);
+-    const uint8_t OPCODE = CMD_RAMWR;
+-    ec = SendBytes(false, &OPCODE, 1u);
+     while (ec == LibXR::ErrorCode::OK && remaining > 0u)
+     {
+-      const size_t BATCH = std::min(remaining, FILL_TILE_BYTES);
+-      ec = SendBytes(true, tile, BATCH);
+-      remaining -= BATCH;
++      // Transfer may flip double buffers. Reacquire the active buffer for each chunk.
++      const auto tx = spi_->GetTxBuffer();
++      const size_t bytes =
++          std::min({remaining, tx.size_, spi_->GetRxBuffer().size_}) & ~size_t{1u};
++      if (bytes == 0u || tx.addr_ == nullptr)
++      {
++        ec = LibXR::ErrorCode::NO_BUFF;
++        break;
++      }
++      FillPixels(static_cast<uint8_t*>(tx.addr_), bytes, rgb565);
++      ec = spi_->Transfer(bytes, op_write_);
++      if (ec == LibXR::ErrorCode::NOT_SUPPORT)
++      {
++        // Write-only implementations cannot use their TX buffer as a copy source.
++        uint8_t tile[FILL_TILE_BYTES];
++        FillPixels(tile, sizeof(tile), rgb565);
++        do
++        {
++          const size_t batch = std::min(remaining, sizeof(tile));
++          ec = SendBytes(true, tile, batch);
++          remaining -= batch;
++        } while (ec == LibXR::ErrorCode::OK && remaining > 0u);
++        break;
++      }
++      remaining -= bytes;
+     }
+     cs_->Write(true);
+     return ec;
+@@ -492,6 +511,15 @@ class ST7789
+   static constexpr uint8_t CMD_MADCTL = 0x36;
+   static constexpr uint8_t CMD_COLMOD = 0x3A;
+
++  static void FillPixels(uint8_t* dst, size_t bytes, uint16_t color)
++  {
++    for (size_t i = 0; i < bytes; i += 2u)
++    {
++      dst[i] = static_cast<uint8_t>(color >> 8);
++      dst[i + 1u] = static_cast<uint8_t>(color);
++    }
++  }
++
+   LibXR::ErrorCode SendBytes(bool is_data, const uint8_t* bytes, size_t count)
+   {
+     dc_->Write(is_data);

@@ -9,7 +9,7 @@
 #include "timebase.hpp"
 
 #if defined(CONFIG_POWER_METER_BOARD_PRO) && CONFIG_POWER_METER_BOARD_PRO
-#include "INA228.hpp"
+#include "ina228_sample.hpp"
 #else
 #include "INA226.hpp"
 #endif
@@ -146,15 +146,19 @@ void PowerMeterApp::Start()
 void PowerMeterApp::BindSensorTopic()
 {
 #if defined(CONFIG_POWER_METER_BOARD_PRO) && CONFIG_POWER_METER_BOARD_PRO
-  LibXR::Topic topic = LibXR::Topic::CreateTopic<INA228::Data>("ina228_data");
+  LibXR::Topic topic = LibXR::Topic::CreateTopic<INA228::Data>(hw_.ina228_topic);
   auto cb = LibXR::Topic::Callback::Create(
       [](bool /*in_isr*/, PowerMeterApp* app, const INA228::Data& data)
       {
         if (app != nullptr)
         {
-          app->OnIna228Sample(data.bus_voltage_v, data.shunt_voltage_v, data.current_a,
-                              data.die_temperature_c, data.timestamp_ms, data.valid,
-                              data.has_die_temp);
+          app->ApplyPendingSensorUpdates();
+          MeterSample sample{};
+          if (ProcessIna228(app->sensor_adapter_, data, sample))
+          {
+            (void)app->power_control_.PushSample(sample,
+                                                 app->sensor_adapter_.GetEnergyStats());
+          }
         }
       },
       this);
@@ -194,19 +198,6 @@ void PowerMeterApp::OnIna226Sample(float bus_v, float shunt_v, float current_a,
   ApplyPendingSensorUpdates();
   const MeterSample SAMPLE =
       sensor_adapter_.IngestIna226(bus_v, shunt_v, current_a, timestamp_ms, valid);
-  const EnergyStats ENERGY = sensor_adapter_.GetEnergyStats();
-  (void)power_control_.PushSample(SAMPLE, ENERGY);
-}
-
-void PowerMeterApp::OnIna228Sample(float bus_v, float shunt_v, float current_a,
-                                   float die_temp_c, uint32_t timestamp_ms, bool valid,
-                                   bool has_die_temp)
-{
-  // The upstream INA228 publishes once per attempted read, including invalid samples.
-  sensor_adapter_.RecordPoll(timestamp_ms);
-  ApplyPendingSensorUpdates();
-  const MeterSample SAMPLE = sensor_adapter_.IngestIna228(
-      bus_v, shunt_v, current_a, die_temp_c, timestamp_ms, valid, has_die_temp);
   const EnergyStats ENERGY = sensor_adapter_.GetEnergyStats();
   (void)power_control_.PushSample(SAMPLE, ENERGY);
 }

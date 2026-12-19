@@ -5,4 +5,7 @@ modules:
   - id: xiaoshuaijie/ST7789
     type: module
     repo: https://github.com/xiaoshuaijie/ST7789.git
+  - id: xiaoshuaijie/INA228
+    type: module
+    repo: https://github.com/xiaoshuaijie/INA228.git
 bsps: []

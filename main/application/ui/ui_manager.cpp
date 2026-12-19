@@ -56,6 +56,12 @@ const char* ShortFaultName(FaultCode code)
       return "SENSOR OFFLINE";
     case FaultCode::SENSOR_STALE:
       return "SENSOR STALE";
+    case FaultCode::SENSOR_OVERFLOW:
+      return "SENSOR OVERFLOW";
+    case FaultCode::SENSOR_MEMORY:
+      return "SENSOR MEMORY";
+    case FaultCode::SENSOR_ID:
+      return "SENSOR ID";
     case FaultCode::REMOTE_LEASE_TIMEOUT:
       return "REMOTE TIMEOUT";
     case FaultCode::REMOTE_ESTOP:
@@ -230,6 +236,10 @@ bool UIManager::CheckDisplay(LibXR::ErrorCode result, int y)
   {
     return true;
   }
+  if (!display_.IsReady())
+  {
+    display_ready_.store(false, std::memory_order_release);
+  }
   last_error_.store(static_cast<int>(result));
   failed_y_.store(y);
   ++errors_;
@@ -275,7 +285,7 @@ void UIManager::SyncSnapshots(bool need_waveform)
   prev_power_state_ = snap_.state;
 
   // Apply external rotation changes (e.g. from settings loaded at boot or HTTP/USB)
-  if (settings_.rotation != active_rotation_)
+  if (display_.IsReady() && settings_.rotation != active_rotation_)
   {
     ApplyRotationIfNeeded(settings_.rotation, false);
   }
@@ -283,12 +293,8 @@ void UIManager::SyncSnapshots(bool need_waveform)
 
 void UIManager::ApplyRotationIfNeeded(DisplayRotation target, bool persist_change)
 {
-  if (!display_.IsReady())
-  {
-    active_rotation_ = target;
-    return;
-  }
-  if (target != active_rotation_ || display_.GetRotation() != ToDriverRotation(target))
+  if (display_.IsReady() &&
+      (target != active_rotation_ || display_.GetRotation() != ToDriverRotation(target)))
   {
     if (CheckDisplay(display_.SetRotation(ToDriverRotation(target))))
     {
@@ -466,13 +472,7 @@ void UIManager::HandleEvent(const UiEvent& ev)
       break;
 
     case UiEventType::REINIT_DISPLAY:
-      display_ready_.store(false);
-      if (CheckDisplay(display_.Init()))
-      {
-        ApplyRotationIfNeeded(settings_.rotation, false);
-        canvas_.SetViewport(display_.Width(), display_.Height());
-        display_ready_.store(true);
-      }
+      display_ready_.store(false, std::memory_order_release);
       break;
 
     default:
@@ -561,29 +561,35 @@ void UIManager::RunBootSplash()
   }
 }
 
+bool UIManager::RestoreDisplay()
+{
+  // Only the UI task touches the controller. Publish readiness after MADCTL succeeds.
+  if (!CheckDisplay(display_.Init()))
+  {
+    return false;
+  }
+  const auto target = facade_.GetSettings().rotation;
+  const auto rotation = ToDriverRotation(target);
+  if (display_.GetRotation() != rotation && !CheckDisplay(display_.SetRotation(rotation)))
+  {
+    return false;
+  }
+  active_rotation_ = target;
+  canvas_.SetViewport(display_.Width(), display_.Height());
+  display_ready_.store(true, std::memory_order_release);
+  return true;
+}
+
 void UIManager::TaskLoop()
 {
-  // Exclusive ST7789::Init() (~260 ms) executed solely inside LOW-priority UI task.
-  while (running_.load(std::memory_order_acquire))
+  while (running_.load(std::memory_order_acquire) && !RestoreDisplay())
   {
-    if (CheckDisplay(display_.Init()))
-    {
-      display_ready_.store(true, std::memory_order_release);
-      break;
-    }
     LibXR::Thread::Sleep(500u);
   }
-
   if (!running_.load(std::memory_order_acquire))
   {
     return;
   }
-
-  // Apply persisted display orientation before splash
-  settings_ = facade_.GetSettings();
-  active_rotation_ = settings_.rotation;
-  ApplyRotationIfNeeded(active_rotation_, false);
-  canvas_.SetViewport(display_.Width(), display_.Height());
 
   if (config_.play_splash_on_boot)
   {
@@ -607,6 +613,11 @@ void UIManager::TaskLoop()
     const UiPage page = GetCurrentPage();
     const bool need_wave = (mode == ScreenMode::NORMAL_PAGES && page == UiPage::WAVEFORM);
     SyncSnapshots(need_wave);
+    if (!IsDisplayReady() && !RestoreDisplay())
+    {
+      LibXR::Thread::Sleep(500u);
+      continue;
+    }
     if (need_wave)
     {
       PrepareWaveformData();

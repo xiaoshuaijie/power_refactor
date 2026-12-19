@@ -27,10 +27,6 @@
 #include "thread.hpp"
 #include "xrobot_main.hpp"
 
-#if defined(CONFIG_POWER_METER_BOARD_PRO) && CONFIG_POWER_METER_BOARD_PRO
-#include "ina228_probe.hpp"
-#endif
-
 // Defer LCD DMA completion while the flash cache is disabled for NVS writes.
 // Only esp_spi.cpp is compiled with the allocator redirect (main/CMakeLists.txt).
 extern "C" esp_err_t PowerSampleSpiIntrAlloc(int source, int flags,
@@ -90,8 +86,15 @@ alignas(size_t) uint8_t lcd_spi_tx_buf[2U * LCD_DMA_BYTES] = {};
   static LibXR::ESP32PWM buzzer_pwm(GPIO_NUM_6, LEDC_CHANNEL_0, LEDC_TIMER_0);
   buzzer_pwm.Disable();
 
-  // Power sensor I2C bus (SCL=GPIO4, SDA=GPIO5, 400 kHz, 50 ms timeout).
-  static LibXR::ESP32I2C meter_i2c(I2C_NUM_0, GPIO_NUM_4, GPIO_NUM_5, 400000U, true, 50U);
+  // The ESP32 short-transfer polling path uses the bus timeout.
+#if defined(CONFIG_POWER_METER_BOARD_PRO) && CONFIG_POWER_METER_BOARD_PRO
+  constexpr uint32_t METER_TIMEOUT_MS = ProjectConstexpr::INA228_I2C_TIMEOUT_MS;
+  static_assert(METER_TIMEOUT_MS > 0 && METER_TIMEOUT_MS < UINT32_MAX);
+#else
+  constexpr uint32_t METER_TIMEOUT_MS = 50U;
+#endif
+  static LibXR::ESP32I2C meter_i2c(I2C_NUM_0, GPIO_NUM_4, GPIO_NUM_5, 400000U, true,
+                                   METER_TIMEOUT_MS);
 
   // ST7789 SPI2 bus (SCLK=GPIO2, MISO=unconnected, MOSI=GPIO3, mode 0, 40 MHz DMA).
   // Keep one-byte ST7789 opcodes on DMA too. Switching back to polling after a
@@ -137,6 +140,7 @@ alignas(size_t) uint8_t lcd_spi_tx_buf[2U * LCD_DMA_BYTES] = {};
   static power_meter::PowerMeterApp app({
 #if defined(CONFIG_POWER_METER_BOARD_PRO) && CONFIG_POWER_METER_BOARD_PRO
       .board_variant = power_meter::BoardVariant::PRO_INA228,
+      .ina228_topic = ProjectConstexpr::INA228_TOPIC,
 #else
       .board_variant = power_meter::BoardVariant::NORMAL_INA226,
 #endif
@@ -153,14 +157,6 @@ alignas(size_t) uint8_t lcd_spi_tx_buf[2U * LCD_DMA_BYTES] = {};
       .watchdog = &watchdog,
   });
   app.Start();
-
-#if defined(CONFIG_POWER_METER_BOARD_PRO) && CONFIG_POWER_METER_BOARD_PRO
-  // Keep the control task running during startup retries. Both boards use address 0x40.
-  while (!power_meter::ProbeIna228(meter_i2c, ProjectConstexpr::INA228_ADDRESS))
-  {
-    LibXR::Thread::Sleep(1000);
-  }
-#endif
 
   // Both variants run the selected sensor's OnMonitor() in the generated loop.
   vTaskPrioritySet(nullptr, static_cast<UBaseType_t>(LibXR::Thread::Priority::HIGH));

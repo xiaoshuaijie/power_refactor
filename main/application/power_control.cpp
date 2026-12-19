@@ -371,7 +371,10 @@ void PowerControl::ProcessSample(const SamplePacket& pkt, uint32_t now_ms)
     sensor_online_ = false;
     if (state_ == PowerState::ON)
     {
-      EnterFaultLatch(FaultCode::SENSOR_OFFLINE, 0.0f, 0.0f, now_ms);
+      const auto cause = pkt.sample.sensor_fault == FaultCode::NONE
+                             ? FaultCode::SENSOR_OFFLINE
+                             : pkt.sample.sensor_fault;
+      EnterFaultLatch(cause, 0.0f, 0.0f, now_ms);
     }
     else if (state_ == PowerState::BOOT_SELF_TEST)
     {
@@ -613,6 +616,9 @@ bool PowerControl::IsFaultConditionCleared(FaultCode code, uint32_t now_ms) cons
       return !latest_sample_.has_ext_temp ||
              latest_sample_.ext_temp_c <= protection_.otp_ext_limit_c;
     case FaultCode::SENSOR_OFFLINE:
+    case FaultCode::SENSOR_OVERFLOW:
+    case FaultCode::SENSOR_MEMORY:
+    case FaultCode::SENSOR_ID:
     case FaultCode::SENSOR_STALE:
     case FaultCode::SELF_TEST_FAILED:
       return IsSensorFresh(now_ms);

@@ -82,6 +82,9 @@ enum class FaultCode : uint8_t
   REMOTE_LEASE_TIMEOUT = 8,  ///< 常在线遥控租约超时 / Always-on remote lease timeout
   REMOTE_ESTOP = 9,          ///< 遥控器急停触发 / Remote emergency stop triggered
   SELF_TEST_FAILED = 10,     ///< 上电自检失败 / Boot self-test failed
+  SENSOR_OVERFLOW = 11,      ///< 计量溢出 / Measurement overflow
+  SENSOR_MEMORY = 12,        ///< 传感器校验错误 / Sensor trim checksum failure
+  SENSOR_ID = 13,            ///< 传感器型号错误 / Sensor identity mismatch
 };
 
 /// @brief 控制指令与事件来源 / Origin of a control command or system event.
@@ -232,6 +235,12 @@ constexpr const char* ToString(FaultCode f)
       return "SENSOR_OFFLINE";
     case FaultCode::SENSOR_STALE:
       return "SENSOR_STALE";
+    case FaultCode::SENSOR_OVERFLOW:
+      return "SENSOR_OVERFLOW";
+    case FaultCode::SENSOR_MEMORY:
+      return "SENSOR_MEMORY";
+    case FaultCode::SENSOR_ID:
+      return "SENSOR_ID";
     case FaultCode::REMOTE_LEASE_TIMEOUT:
       return "REMOTE_LEASE_TIMEOUT";
     case FaultCode::REMOTE_ESTOP:
@@ -554,6 +563,7 @@ struct MeterSample
   bool has_ext_temp = false;             ///< 是否具备外部温度数据
   bool valid = false;                    ///< 本次采样是否有效
   SensorType source = SensorType::NONE;  ///< 传感器来源
+  FaultCode sensor_fault = FaultCode::NONE;  ///< 无效样本的原因 / Invalid sample cause
 };
 
 /// @brief 电量累计、峰值与采样率统计 / Double-precision energy, peak, and rate

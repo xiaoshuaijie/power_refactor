@@ -49,7 +49,7 @@ jobs:
           python3 -m venv .venv
           source .venv/bin/activate
           python -m pip install --no-cache-dir xrobot==1.0.1
-          python tools/setup_modules.py
+          xrobot setup --frozen
       - name: Build and run host tests
         run: |
           cmake -S test/host -B build/host-test -DCMAKE_BUILD_TYPE=Debug
@@ -99,7 +99,7 @@ jobs:
             merged: power-sample-pro-merged.bin
             project_dir: .
             build_dir: build/pro
-            xrobot_config: User/Config/pro.yaml
+            xrobot_config: User/xrobot.yaml
             sdkconfig_defaults: sdkconfig.defaults;User/Config/pro.defaults
           - id: remote-portable
             variant: remote-portable
@@ -135,7 +135,7 @@ jobs:
         run: |
           source /opt/esp/idf/export.sh
           python -m pip install --no-cache-dir xrobot==1.0.1
-          python tools/setup_modules.py
+          xrobot setup --frozen
           xrobot gen -c "${{ matrix.xrobot_config }}"
       - name: Build and merge ESP32-C3 firmware
         run: |

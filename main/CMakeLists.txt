@@ -36,20 +36,20 @@ if(EXISTS "${_pm_xrobot_header}")
   endif()
 
   if(CONFIG_POWER_METER_BOARD_PRO)
-    if(NOT _pm_xrobot_cfg MATCHES "(^|/)pro\\.yaml$")
+    if(NOT _pm_xrobot_cfg MATCHES "(^|/)xrobot\\.yaml$")
       message(
         FATAL_ERROR
           "[PowerSample] Board variant mismatch: CONFIG_POWER_METER_BOARD_PRO=y requires "
-          "User/xrobot_main.hpp generated from User/Config/pro.yaml (found '${_pm_xrobot_cfg}'). "
-          "Run `xrobot gen -c User/Config/pro.yaml` before building."
+          "User/xrobot_main.hpp generated from User/xrobot.yaml (found '${_pm_xrobot_cfg}'). "
+          "Run `xrobot gen -c User/xrobot.yaml` before building."
       )
     endif()
   else()
-    if(_pm_xrobot_cfg MATCHES "(^|/)pro\\.yaml$")
+    if(_pm_xrobot_cfg MATCHES "(^|/)xrobot\\.yaml$")
       message(
         FATAL_ERROR
           "[PowerSample] Board variant mismatch: CONFIG_POWER_METER_BOARD_NORMAL=y cannot build "
-          "with User/Config/pro.yaml. Run `xrobot gen -c User/Config/normal.yaml` before building."
+          "with User/xrobot.yaml. Run `xrobot gen -c User/Config/normal.yaml` before building."
       )
     endif()
   endif()
@@ -58,6 +58,7 @@ endif()
 # Enable official XRobot integration (Modules/CMakeLists.txt + freshness check).
 set(XROBOT_MODULES_DIR "${CMAKE_CURRENT_LIST_DIR}/../Modules")
 include("${CMAKE_CURRENT_LIST_DIR}/../libxr/cmake/esp32.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/../tools/st7789.cmake")
 
 # LibXR v2.0.1's SPI completion ISR calls flash-resident GetRxBuffer().
 # Override registration only in this driver, without editing the submodule.

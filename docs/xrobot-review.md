@@ -24,8 +24,8 @@
 
 ## 模块与验证结果
 
-- LibXR `v2.0.1`、XRobot `1.0.1`、CodeGenerator `6.0.1` 与技能基线一致。已通过 `xrobot setup --frozen --offline`、`xrobot format --check` 和生成头摘要校验。原先 INA226 与 ST7789 的检出提交偏离锁文件，现已按原锁恢复。官方 INA228 锁在 `775d0c9`，三个检出目录均无本地修改。
-- Pro 使用 [配置文件](../User/Config/pro.yaml) 和 [只读启动探测](../main/application/ina228_probe.hpp)。[官方模块差异](libxr-migration.md#42-传感器参数统一计量与积分) 包括固定无平均、配置写入失败持续重试、未就绪发布无效样本、读失败后不自动重配。原定制版的功能覆盖不能沿用。
+- LibXR `v2.0.1`、XRobot `1.0.1`、CodeGenerator `6.0.1` 与技能基线一致。已通过 `xrobot setup --frozen --offline`、`xrobot format --check` 和生成头摘要校验。原先 INA226 与 ST7789 的检出提交偏离锁文件，现已按原锁恢复。INA228 采用 `xiaoshuaijie/INA228@codex/ina228-sampling`，锁定在 `91708df`。ST7789 补丁在构建目录中应用。
+- Pro 使用 [配置文件](../User/xrobot.yaml)，驱动内部校验器件 ID。当前状态上报、单次触发与重试行为见[驱动配置](libxr-migration.md#42-传感器参数统一计量与积分)。
 - **L2/L3**　WSL 上启用 ASan 和 UBSan，主机 8 组测试通过。快照和控制两组额外各重复 10 轮，包含每轮 5000 次取消与执行竞争。主机测试覆盖状态机、同步槽位、协议和蜂鸣器等逻辑，不模拟完整 Wi-Fi 与 FreeRTOS 调度。
 - **L6**　ESP-IDF v5.5.2 的 ESP32-C3 目标验证范围包括 Normal、Pro、便携遥控和常在线急停。构建使用各自的 sdkconfig。
 - **尚未完成 L7**　未烧录、未测量 GPIO、ADC 噪声、掉电重连、实际急停时延或 RTOS 抢占。实板验收前，不能据此认定适合带载使用。

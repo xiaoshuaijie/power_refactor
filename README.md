@@ -126,16 +126,20 @@ python -m http.server 8175 --bind 127.0.0.1 --directory web/public
 ```sh
 git submodule update --init --recursive
 python -m pip install xrobot==1.0.1
-python tools/setup_modules.py
+xrobot setup
 npm --prefix web ci
 ```
 
-[安装脚本](tools/setup_modules.py) 按 [xrobot.lock](xrobot.lock) 检出依赖，并在 XRobot 校验全部板型之前应用 [INA228 补丁](tools/ina228-adc.patch)。补丁增加平均次数、各通道转换时间和结温采样开关。普通版也需要这一步，因为 XRobot 会检查 Pro 配置。
+XRobot 按 [xrobot.lock](xrobot.lock) 安装三个模块。INA228 使用 [xiaoshuaijie/INA228 的采样分支](https://github.com/xiaoshuaijie/INA228/tree/codex/ina228-sampling)，锁定在 [91708df](https://github.com/xiaoshuaijie/INA228/commit/91708dfba446ee95b22992f9a4a4c5aa840e77fe)。固件和主机测试在构建目录中应用 [ST7789 显示补丁](tools/st7789-display.patch)，无需修改模块检出目录。CI 使用 `xrobot setup --frozen` 校验锁文件。
+
+首次安装默认选择 Pro。切换板型时应使用下方各自的配置和构建目录，避免复用其他板型的 sdkconfig。
+
+Pro 的地址、分流电阻、Topic、ADC、触发间隔、重试和超时参数集中在 [User/xrobot.yaml](User/xrobot.yaml)。修改后重新生成代码。Pro 使用单次触发和软件积分，调整转换时间及平均次数时应同时核对转换超时和保护设置。详见[采样说明](docs/libxr-migration.md#42-传感器参数统一计量与积分)。
 
 ### Pro 版 · INA228
 
 ```sh
-xrobot gen -c User/Config/pro.yaml
+xrobot gen -c User/xrobot.yaml
 idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;User/Config/pro.defaults" build
 node tools/pack-firmware.mjs --build build/pro --variant pro --out dist/power-sample-pro.pmfw
 ```

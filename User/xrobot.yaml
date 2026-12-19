@@ -1,17 +1,33 @@
 modules:
-  - module: xiaoshuaijie/INA226
+  - module: xiaoshuaijie/INA228
     id: power_sensor
     args:
       - i2c: meter_i2c
       - param:
-          i2c_addr: 64
-          shunt_resistor_uohm: 2000
+          i2c_addr: ProjectConstexpr::INA228_ADDRESS
+          shunt_resistor_uohm: 500
+          adcrange_div4: false
           sample_interval_ms: 10
-          i2c_timeout_ms: 50
-          data_topic_name: "ina226_data"
-          averaging: INA226::Averaging::AVG_4
-          bus_conv_time: INA226::ConversionTime::US_1100
-          shunt_conv_time: INA226::ConversionTime::US_1100
-          auto_init: false
+          data_topic_name: ProjectConstexpr::INA228_TOPIC
+          auto_init: true
+          averaging: INA228::Averaging::AVG_1
+          bus_conv_time: INA228::ConversionTime::US_1052
+          shunt_conv_time: INA228::ConversionTime::US_1052
+          temp_conv_time: INA228::ConversionTime::US_1052
+          sample_die_temp: true
+          i2c_timeout_ms: ProjectConstexpr::INA228_I2C_TIMEOUT_MS
+          retry_interval_ms: 1000
+          triggered: true
+          conversion_timeout_ms: 50
 settings:
   monitor_sleep_ms: 2
+constexprs:
+  INA228_ADDRESS:
+    type: uint16_t
+    value: 64
+  INA228_I2C_TIMEOUT_MS:
+    type: uint32_t
+    value: 50
+  INA228_TOPIC:
+    type: const char*
+    value: "ina228_data"

@@ -7,11 +7,11 @@
 - **模块分发策略**：
   - `xiaoshuaijie/INA226`：独立 GitHub 仓库（Apache-2.0，`dev`/`master` 双分支），准备作为 XRobot 官方子项目。
   - `xiaoshuaijie/ST7789`：独立 GitHub 仓库（Apache-2.0，`dev`/`master` 双分支），准备作为 XRobot 官方子项目。
-  - `xrobot-org/INA228`：XRobot 从官方索引检出 `775d0c9` 到 `Modules/xrobot-org/INA228`，Pro 参数在 `User/Config/pro.yaml`。
+  - `xiaoshuaijie/INA228`：XRobot 从项目索引检出 `91708df` 到 `Modules/xiaoshuaijie/INA228`，Pro 参数在 `User/xrobot.yaml`。
 
 ### Pro 版迁移至官方模块
 
-Pro 与 Normal 共用生成的监控循环。BSP 在首次构造 INA228 前检查器件 ID，应用层继续按校准后的电压和电流计算功率。参数边界、初始化和异常语义见[传感器配置](libxr-migration.md#42-传感器参数统一计量与积分)。主机测试改为 `test/host/test_ina228.cpp`。
+Pro 与 Normal 共用生成的监控循环。INA228 驱动在配置写入前检查器件 ID，应用层继续按校准后的电压和电流计算功率。参数边界、初始化和异常语义见[传感器配置](libxr-migration.md#42-传感器参数统一计量与积分)。主机测试改为 `test/host/test_ina228.cpp`。
 
 下文第 2、3 节保留迁移前记录。原定制驱动的测试、固件大小、摘要和打包结果仅对应旧版，不能用于验收官方模块版本。
 

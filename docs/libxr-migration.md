@@ -1,6 +1,6 @@
 # Power Sample 全新重写规划
 
-**目标是用 ESP32-C3、ESP-IDF v5.5.2、LibXR v2.0.1 和 XRobot 1.0.1 全新开发一套高效、安全、易用的无线开关功率计。** 普通版（Normal）采用独立发布的 XRobot 模块 `xiaoshuaijie/INA226`，Pro 版采用官方模块 `xrobot-org/INA228`，两版共用独立发布的 XRobot 模块 `xiaoshuaijie/ST7789` 以及统一的计量、安全控制、保护、存储、UI、通信与遥控器体系。
+**目标是用 ESP32-C3、ESP-IDF v5.5.2、LibXR v2.0.1 和 XRobot 1.0.1 全新开发一套高效、安全、易用的无线开关功率计。** 普通版（Normal）采用独立发布的 XRobot 模块 `xiaoshuaijie/INA226`，Pro 版采用官方模块的分支 `xiaoshuaijie/INA228`，两版共用独立发布的 XRobot 模块 `xiaoshuaijie/ST7789` 以及统一的计量、安全控制、保护、存储、UI、通信与遥控器体系。
 
 旧项目（[CQUPTHXC/wireless-switching-power-meter](https://github.com/CQUPTHXC/wireless-switching-power-meter) `85963af`）**仅作为硬件引脚、交互场景与缺陷反例参考**。本项目全面重写、**不兼容旧项目**：不读取旧 NVS、不兼容旧分区布局、不实现旧 ESP-NOW 帧、不保留旧串口命令或旧 HTTP 语义。主机与遥控器均使用全新固件并重新配对。
 
@@ -12,7 +12,7 @@
 |---|---|---|---|
 | `INA226` | 独立 GitHub 仓库 `https://github.com/xiaoshuaijie/INA226.git`（双分支 `dev`/`master`，准备作为 XRobot 官方子项目） | Normal 版（2 mΩ 分流） | 器件 ID 校验（`0x5449`/`0x226x`）、`Averaging`/`ConversionTime` 强类型枚举、有限 I²C 超时、`EMPTY` 非重复发布、有符号电流/功率、1000 ms 故障退避重连、Module CI + ASan/UBSan 主机测试 |
 | `ST7789` | 独立 GitHub 仓库 `https://github.com/xiaoshuaijie/ST7789.git`（双分支 `dev`/`master`，准备作为 XRobot 官方子项目） | Normal / Pro 共用显示 | 必选引用（`spi`/`cs`/`dc`）+ 可选指针（`rst`/`bl`，未接填 `nullptr` 走软复位）、`Rotation` 强类型枚举、4 向非对称偏移、零堆 `WriteRect`/`FillRect`/`FillScreen`、休眠/反色/背光控制、Module CI + ASan/UBSan 主机测试 |
-| `INA228` | [xrobot-org/INA228](https://github.com/xrobot-org/INA228/tree/775d0c962dc69880c1a8436525f62203fa71b23f) | Pro 版（0.5 mΩ 分流） | BSP 启动时核对厂商与器件 ID，官方驱动初始化和发布采样，应用层计算带符号功率。参数与限制见 §4.2。 |
+| `INA228` | [xiaoshuaijie/INA228](https://github.com/xiaoshuaijie/INA228/tree/91708dfba446ee95b22992f9a4a4c5aa840e77fe) | Pro 版（0.5 mΩ 分流） | 驱动在每次初始化前核对厂商与器件 ID，按触发模式发布采样，应用层计算带符号功率。参数与限制见 §4.2。 |
 
 ## 2　设计输入与必须修复的参考项目缺陷
 
@@ -53,11 +53,10 @@ Modules/modules.yaml          xrobot: 1.0.1 与 INA226、ST7789、INA228 模块�
 Modules/sources.yaml          官方源 + 项目索引 index.yaml
 Modules/index.yaml            独立模块仓库索引（合入官方源后可移除）
 Modules/xiaoshuaijie/*/       xrobot setup 检出目录（Git 忽略）
-Modules/xrobot-org/INA228/    官方模块检出目录（Git 忽略）
+Modules/xiaoshuaijie/INA228/  采样分支检出目录（Git 忽略）
 User/app_main.hpp/.cpp        手写 ESP32-C3 BSP 装配、无条件 XR_REGISTER 与唯一 XROBOT_MAIN()
-User/xrobot.yaml              默认配置（等价 Normal）
+User/xrobot.yaml              默认 Pro 配置（与 User/Config/pro.defaults 配套）
 User/Config/normal.yaml       Normal 板型 XRobot 配置（实例化 xiaoshuaijie/INA226）
-User/Config/pro.yaml          Pro 板型 XRobot 配置（与 User/Config/pro.defaults 配套）
 User/xrobot_main.hpp          xrobot gen 生成（Git 忽略，由 LibXR XRobotFreshness 校验）
 main/Kconfig.projbuild        板型选择（POWER_METER_BOARD_NORMAL / POWER_METER_BOARD_PRO）
 main/CMakeLists.txt           设置 XROBOT_MODULES_DIR，接入 libxr/cmake/esp32.cmake 与板型交叉校验
@@ -72,14 +71,14 @@ web/                          PC 端 Web Serial 刷写与开机动画导出工�
 `main/CMakeLists.txt` 在配置阶段交叉校验 Kconfig 板型与 `User/xrobot_main.hpp` 顶部的 `// xrobot: config` 来源，不匹配直接报错终止编译，杜绝错版混编：
 
 ```powershell
-python tools/setup_modules.py
+xrobot setup
 
 # Normal 版（INA226，2 mΩ）
 xrobot gen -c User/Config/normal.yaml
 idf.py -B build/normal -D "SDKCONFIG=build/normal/sdkconfig" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults" build
 
 # Pro 版（官方 INA228，0.5 mΩ）
-xrobot gen -c User/Config/pro.yaml
+xrobot gen -c User/xrobot.yaml
 idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sdkconfig.defaults;User/Config/pro.defaults" build
 ```
 
@@ -98,10 +97,11 @@ idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sd
 ### 4.2 传感器参数、统一计量与积分
 
 - **Normal（`INA226`）**：默认 2000 µΩ 分流、`Averaging::AVG_4`、`US_1100` 双通道转换（标称 8.8 ms）、轮询 10 ms、发布 `ina226_data`。
-- **Pro（官方 `xrobot-org/INA228`，`775d0c9`）** 的构造参数由 [pro.yaml](../User/Config/pro.yaml) 提供。地址常量 `INA228_ADDRESS` 为 64（0x40），供启动探测和驱动共用。分流电阻为 500 µΩ，`adcrange_div4=false`，最小采样间隔 10 ms，监控循环休眠 2 ms。Topic 名称 `ina228_data` 须与 `PowerMeterApp::BindSensorTopic` 一致。
-  - 启动时先运行控制任务，再只读校验厂商 ID 和器件 ID。探测失败时每秒重试，控制任务按原有自检超时规则处理。保留 `auto_init=true`，以便官方构造函数写入配置。若配置写入失败，构造函数会持续重试。运行期间读失败后，驱动继续轮询，没有原定制版的自动重新配置流程。
-  - 锁定的上游驱动固定使用 `ADC_CONFIG=0xFB68`。项目通过 [INA228 补丁](../tools/ina228-adc.patch) 将平均次数、转换时间和结温采样开关加入构造参数。当前 Pro 配置保持三通道各 1052 µs、单次采样、开启结温。ESP32 I²C 总线在 BSP 设置 50 ms 超时。
-  - 未完成转换、通信异常和溢出都发布 `valid=false`。开通期间控制器收到无效样本会关断并锁存 `SENSOR_OFFLINE`。需在实板验证采样噪声、无效样本频率和掉电恢复。Pro 的轮询率按驱动发布次数统计。
+- **Pro（`xiaoshuaijie/INA228`，`91708df`）** 由 [User/xrobot.yaml](../User/xrobot.yaml) 配置。地址 0x40，分流 500 µΩ，最小触发间隔 10 ms，监控循环休眠 2 ms。驱动和应用共用 YAML 中的 Topic 名和 50 ms 总线超时。
+  - 自动配置只尝试一次，写入前检查厂商和器件 ID，失败后由监控任务按 1000 ms 间隔重试。控制任务保留上电自检、失效关断和人工清故障逻辑。
+  - 三通道各 1052 µs、无平均，单次触发 ADC_CONFIG=0x7B68。等待转换就绪后依次读取结果，读完前不再触发。芯片的硬件累计值在此模式下无效，应用继续用软件积分。调整平均次数时须为转换超时、样本有效期和上电自检留出足够时间。
+  - `NOT_READY` 只计轮询，不刷新有效时间或清除积分基线。通信失败、校验失败、器件不符、溢出和转换超时分别映射到 `SENSOR_OFFLINE`、`SENSOR_MEMORY`、`SENSOR_ID`、`SENSOR_OVERFLOW` 和 `SENSOR_STALE`。带载出现这些故障仍会关断并锁存。
+- **ST7789** 构建时由 [CMake](../tools/st7789.cmake) 将显示补丁应用到构建目录中的驱动副本。旋转写入失败后，UI 任务重新初始化并恢复设置方向，恢复失败后等待 500 ms 再试。纯色填充复用 SPI 活动缓冲，按 1920 字节分块时全屏需要 34 次像素传输。
 - **统一适配层 `SensorAdapter`**：
   - 统一输出 `MeterSample`（`seq`、`timestamp_ms`、`bus_voltage_v`、`shunt_voltage_v`、`current_a`、`power_w`、`die_temp_c`、`valid`、`source`）。
   - 在适配层集中施加运行时校准（分流微调系数、零点电流偏置、电压增益，均来自 NVS 并拒绝非有限值或零值），功率统一取带符号 `bus_voltage_v * current_a`。
@@ -144,7 +144,7 @@ idf.py -B build/pro -D "SDKCONFIG=build/pro/sdkconfig" -D "SDKCONFIG_DEFAULTS=sd
 
 | 阶段 | 交付内容 | 完成证据 |
 |---|---|---|
-| **P0 模块标准化与 BSP 基线** | 发布官方规范版 `xiaoshuaijie/INA226`、`xiaoshuaijie/ST7789`（`dev`/`master` + Module CI）；接入官方 `xrobot-org/INA228`；建立标准 `Modules/`、`User/`、4 MB `sdkconfig.defaults` / `partitions.csv` 与板型交叉校验；同步更新 `docs/` 与 `web/` | L1/L2/L3：`xrobot module show`、`clang-format`、WSL ASan/UBSan 单元测试全过，Module CI 绿灯；L6：`python tools/setup_modules.py` + Normal/Pro 双板型 ESP32-C3 编译通过且错版拦截生效 |
+| **P0 模块标准化与 BSP 基线** | 发布官方规范版 `xiaoshuaijie/INA226`、`xiaoshuaijie/ST7789`（`dev`/`master` + Module CI）；接入 `xiaoshuaijie/INA228`；建立标准 `Modules/`、`User/`、4 MB `sdkconfig.defaults` / `partitions.csv` 与板型交叉校验；同步更新 `docs/` 与 `web/` | L1/L2/L3：`xrobot module show`、`clang-format`、WSL ASan/UBSan 单元测试全过，Module CI 绿灯；L6：`xrobot setup` + Normal/Pro 双板型 ESP32-C3 编译通过且错版拦截生效 |
 | **P1 硬件实装与外设基准** | 实板跑通 `User/app_main.cpp`、验证 GPIO10 上电电平、实现 `SensorAdapter` 与 `ST7789` 彩条/四角/帧率测试 | L7：记录两板型 ID 校验、零点/正反向误差、拔插重连、ST7789 四向偏移与 40 MHz DMA 耗时 |
 | **P2 本机安全闭环** | 实现 `PowerControl`、`SettingsStore`、`InputBuzzer`、`double` 积分与 `ESP32Watchdog` | L2 状态机/保护/积分主机测试 + L7 实板急停时延（1/10/50/299 ms）、卡键与断电恢复测试 |
 | **P3 高效 UI 与开机动画** | 实现 16 行 Strip Buffer 渲染、5 页面、极值曲线、旋屏与 `MeterSplash` 集成 | L6/L7：30+ FPS 无闪烁、动画/旋屏期间急停时延不劣化、长跑内存平稳 |

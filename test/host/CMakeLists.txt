@@ -22,6 +22,7 @@ add_subdirectory("${POWER_SAMPLE_ROOT}/libxr" "${CMAKE_BINARY_DIR}/libxr_build")
 
 # Use the same locked modules as the firmware.
 include("${POWER_SAMPLE_ROOT}/Modules/CMakeLists.txt")
+include("${POWER_SAMPLE_ROOT}/tools/st7789.cmake")
 
 enable_testing()
 
@@ -62,14 +63,39 @@ function(power_sample_add_test TARGET_NAME)
   add_test(NAME ${TARGET_NAME} COMMAND ${TARGET_NAME})
 endfunction()
 
-# Pro board startup probe and official INA228 Topic integration
+set(INA228_TEST_DIR "${POWER_SAMPLE_ROOT}/Modules/xiaoshuaijie/INA228/test")
+power_sample_add_test(
+  test_ina228_driver
+  LINK_XR
+  SOURCES "${INA228_TEST_DIR}/ina228_test.cpp"
+)
+
+# Pro board Topic integration and fault handling
 power_sample_add_test(
   test_ina228
   LINK_XR
+  INCLUDES "${INA228_TEST_DIR}"
   SOURCES
     "${CMAKE_CURRENT_LIST_DIR}/test_ina228.cpp"
+    "${POWER_SAMPLE_APP_DIR}/power_control.cpp"
     "${POWER_SAMPLE_APP_DIR}/sensor_adapter.cpp"
 )
+
+power_sample_add_test(
+  test_st7789
+  LINK_XR
+  SOURCES "${POWER_SAMPLE_ROOT}/Modules/xiaoshuaijie/ST7789/test/st7789_test.cpp"
+)
+
+power_sample_add_test(
+  test_display
+  LINK_XR
+  SOURCES
+    "${CMAKE_CURRENT_LIST_DIR}/test_display.cpp"
+    "${POWER_SAMPLE_APP_DIR}/ui/ui_manager.cpp"
+    "${POWER_SAMPLE_APP_DIR}/ui/strip_canvas.cpp"
+)
+set_tests_properties(test_display test_ina228 test_ina228_driver PROPERTIES TIMEOUT 15)
 
 # Pure C++17 shared types & lock-free containers
 power_sample_add_test(

@@ -3,95 +3,18 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "INA228.hpp"
-#include "ina228_probe.hpp"
+#include "ina228_mock.hpp"
+#include "ina228_sample.hpp"
 #include "linux_timebase.hpp"
+#include "power_control.hpp"
 #include "sensor_adapter.hpp"
 #include "thread.hpp"
 
 namespace
 {
-
-class MockINA228Bus : public LibXR::I2C
-{
- public:
-  uint8_t regs[64][5] = {};
-  uint16_t last_written[64] = {};
-  int fail_read_reg = -1;
-  unsigned writes = 0;
-
-  void SetReg16(uint8_t reg, uint16_t value)
-  {
-    regs[reg][0] = static_cast<uint8_t>(value >> 8);
-    regs[reg][1] = static_cast<uint8_t>(value & 0xFFu);
-  }
-
-  void SetSigned20(uint8_t reg, int32_t value)
-  {
-    const uint32_t RAW = (static_cast<uint32_t>(value) & 0xFFFFFu) << 4;
-    regs[reg][0] = static_cast<uint8_t>((RAW >> 16) & 0xFFu);
-    regs[reg][1] = static_cast<uint8_t>((RAW >> 8) & 0xFFu);
-    regs[reg][2] = static_cast<uint8_t>(RAW & 0xFFu);
-  }
-
-  void SetReg40(uint8_t reg, uint64_t value)
-  {
-    regs[reg][0] = static_cast<uint8_t>((value >> 32) & 0xFFu);
-    regs[reg][1] = static_cast<uint8_t>((value >> 24) & 0xFFu);
-    regs[reg][2] = static_cast<uint8_t>((value >> 16) & 0xFFu);
-    regs[reg][3] = static_cast<uint8_t>((value >> 8) & 0xFFu);
-    regs[reg][4] = static_cast<uint8_t>(value & 0xFFu);
-  }
-
-  LibXR::ErrorCode Read(uint16_t, LibXR::RawData, LibXR::ReadOperation&, bool) override
-  {
-    return LibXR::ErrorCode::NOT_SUPPORT;
-  }
-
-  LibXR::ErrorCode Write(uint16_t, LibXR::ConstRawData, LibXR::WriteOperation&,
-                         bool) override
-  {
-    return LibXR::ErrorCode::NOT_SUPPORT;
-  }
-
-  LibXR::ErrorCode SetConfig(Configuration) override { return LibXR::ErrorCode::OK; }
-
-  LibXR::ErrorCode MemRead(uint16_t slave_addr, uint16_t mem_addr,
-                           LibXR::RawData read_data, LibXR::ReadOperation&,
-                           MemAddrLength mem_addr_size, bool in_isr) override
-  {
-    assert(slave_addr == 0x40);
-    assert(mem_addr < 64);
-    assert(read_data.size_ <= 5);
-    assert(mem_addr_size == MemAddrLength::BYTE_8);
-    assert(!in_isr);
-    if (static_cast<int>(mem_addr) == fail_read_reg)
-    {
-      return LibXR::ErrorCode::TIMEOUT;
-    }
-    std::memcpy(read_data.addr_, regs[mem_addr], read_data.size_);
-    return LibXR::ErrorCode::OK;
-  }
-
-  LibXR::ErrorCode MemWrite(uint16_t slave_addr, uint16_t mem_addr,
-                            LibXR::ConstRawData write_data, LibXR::WriteOperation&,
-                            MemAddrLength mem_addr_size, bool in_isr) override
-  {
-    assert(slave_addr == 0x40);
-    assert(mem_addr < 64);
-    assert(write_data.size_ == 2);
-    assert(mem_addr_size == MemAddrLength::BYTE_8);
-    assert(!in_isr);
-    const auto* bytes = static_cast<const uint8_t*>(write_data.addr_);
-    const uint16_t VAL =
-        static_cast<uint16_t>((static_cast<uint16_t>(bytes[0]) << 8) | bytes[1]);
-    ++writes;
-    last_written[mem_addr] = VAL;
-    SetReg16(static_cast<uint8_t>(mem_addr), VAL);
-    return LibXR::ErrorCode::OK;
-  }
-};
 
 bool Approx(float a, float b, float eps = 1.0e-3f) { return std::fabs(a - b) <= eps; }
 
@@ -101,38 +24,21 @@ int main()
 {
   static LibXR::LinuxTimebase timebase;
   MockINA228Bus bus;
-  assert(!power_meter::ProbeIna228(bus, 0x50));
-  assert(!power_meter::ProbeIna228(bus, 0x40));
-  bus.SetReg16(0x3E, 0x5449);
-  bus.SetReg16(0x3F, 0x2260);
-  assert(!power_meter::ProbeIna228(bus, 0x40));
-  bus.SetReg16(0x3F, 0x2281);
-  bus.fail_read_reg = 0x3F;
-  assert(!power_meter::ProbeIna228(bus, 0x40));
-  bus.fail_read_reg = -1;
-  assert(power_meter::ProbeIna228(bus, 0x40));
-  assert(bus.writes == 0);
-
-  // The bare constructor and the legacy six-field aggregate must agree.
-  MockINA228Bus default_bus;
-  INA228 defaults(default_bus);
-  assert(default_bus.last_written[0x01] == 0xFB68);
-
+  using Status = INA228::Status;
   // Subscribe before XRobot constructs the publisher, as in PowerMeterApp::Start.
   struct Receiver
   {
     unsigned count = 0;
     power_meter::SensorAdapter adapter;
+    power_meter::MeterSample latest{};
+    bool forwarded = false;
   } receiver;
   auto topic = LibXR::Topic::CreateTopic<INA228::Data>("ina228_data");
   auto cb = LibXR::Topic::Callback::Create(
       [](bool, Receiver* rx, const INA228::Data& d)
       {
         ++rx->count;
-        rx->adapter.RecordPoll(d.timestamp_ms);
-        rx->adapter.IngestIna228(d.bus_voltage_v, d.shunt_voltage_v, d.current_a,
-                                 d.die_temperature_c, d.timestamp_ms, d.valid,
-                                 d.has_die_temp);
+        rx->forwarded = power_meter::ProcessIna228(rx->adapter, d, rx->latest);
       },
       &receiver);
   topic.RegisterCallback(cb);
@@ -178,17 +84,27 @@ int main()
   assert(sample.valid && Approx(sample.current_a, -10.0f));
   assert(Approx(sample.power_w, -240.0f));
 
-  // Upstream reports each unsuccessful attempt as invalid, including conversion wait.
+  // Waiting does not replace the previous sample or feed the freshness watchdog.
   bus.SetReg16(0x0B, 0x0001);
-  assert(!poll().valid);
+  assert(poll().valid && !receiver.forwarded &&
+         sensor.GetData().status == Status::NOT_READY);
+  for (auto [diag, status] : {std::pair{0x0203, Status::MATH_OVERFLOW},
+                              std::pair{0x0803, Status::ENERGY_OVERFLOW},
+                              std::pair{0x0403, Status::CHARGE_OVERFLOW}})
+  {
+    bus.SetReg16(0x0B, diag);
+    assert(!poll().valid && receiver.forwarded);
+    assert(sensor.GetData().status == status);
+    assert(receiver.latest.sensor_fault == power_meter::FaultCode::SENSOR_OVERFLOW);
+  }
   bus.SetReg16(0x0B, 0x0000);
-  assert(!poll().valid);
-  bus.SetReg16(0x0B, 0x0203);
-  assert(!poll().valid);
+  assert(!poll().valid && sensor.GetData().status == Status::MEMORY_ERROR);
+  assert(sensor.ConfigureDevice());
   bus.SetReg16(0x0B, 0x0003);
   bus.fail_read_reg = 0x07;
-  assert(!poll().valid);
+  assert(!poll().valid && sensor.GetData().status == Status::I2C_ERROR);
   bus.fail_read_reg = -1;
+  assert(sensor.ConfigureDevice());
   assert(poll().valid);
   assert(receiver.adapter.GetEnergyStats().valid_samples == 3);
   assert(sensor.ResetAccumulators());
@@ -233,6 +149,88 @@ int main()
   assert(sample.valid && !sample.has_die_temp);
   assert(Approx(sample.current_a, -10.0f));
   assert(Approx(sample.bus_voltage_v, 24.0f));
+  // Pro single-shot: an early poll never retriggers a conversion or reads stale data.
+  MockINA228Bus single;
+  single.expected_timeout_ms = 17;
+  single.fail_write_reg = 0x00;
+  param.auto_init = true;
+  param.triggered = true;
+  param.sample_die_temp = true;
+  param.i2c_timeout_ms = 17;
+  param.retry_interval_ms = 30;
+  param.conversion_timeout_ms = 100;
+  INA228 pro(single, param);
+  assert(!pro.IsConfigured() && single.writes == 1);
+  pro.OnMonitor();
+  assert(single.writes == 1);
+  single.fail_write_reg = -1;
+  LibXR::Thread::Sleep(35);
+  pro.OnMonitor();
+  assert(pro.IsConfigured() && single.last_written[1] == 0x7991);
+  const auto after_start = single.writes;
+  single.SetReg16(11, 1);
+  LibXR::Thread::Sleep(12);
+  pro.OnMonitor();
+  assert(pro.GetData().status == Status::NOT_READY && !receiver.forwarded);
+  assert(single.reads[4] == 0 && single.writes == after_start);
+  single.SetReg16(11, 3);
+  single.SetSigned20(5, 122880);
+  single.SetSigned20(7, 3200);
+  pro.OnMonitor();
+  assert(receiver.forwarded && receiver.latest.valid);
+  assert(!pro.GetData().accumulators_valid && single.reads[9] == 0 &&
+         single.reads[10] == 0);
+  assert(Approx(receiver.latest.power_w, 48.0f));
+  const auto count = receiver.count;
+  pro.OnMonitor();
+  assert(single.writes == after_start + 1 && receiver.count == count);
+  single.SetReg16(11, 1);
+  LibXR::Thread::Sleep(105);
+  pro.OnMonitor();
+  assert(pro.GetData().status == Status::CONVERSION_TIMEOUT && !pro.IsConfigured());
+
+  using namespace power_meter;
+  for (auto [status, code] :
+       {std::pair{Status::MATH_OVERFLOW, FaultCode::SENSOR_OVERFLOW},
+        std::pair{Status::MEMORY_ERROR, FaultCode::SENSOR_MEMORY},
+        std::pair{Status::I2C_ERROR, FaultCode::SENSOR_OFFLINE},
+        std::pair{Status::DEVICE_MISMATCH, FaultCode::SENSOR_ID},
+        std::pair{Status::CONVERSION_TIMEOUT, FaultCode::SENSOR_STALE}})
+  {
+    PowerControl control({}, {});
+    INA228::Data d{};
+    d.timestamp_ms = 100;
+    d.bus_voltage_v = 24;
+    d.current_a = 2;
+    d.valid = true;
+    d.status = Status::OK;
+    SensorAdapter adapter;
+    MeterSample m{};
+    assert(ProcessIna228(adapter, d, m) && control.PushSample(m, {}));
+    control.Step(100);
+    ControlCommand cmd{};
+    cmd.type = CommandType::SET_OUTPUT;
+    cmd.source = CommandSource::LOCAL_BUTTON;
+    cmd.enabled = true;
+    assert(control.ProcessCommandImmediate(cmd, 100) == CommandResult::OK);
+    d.timestamp_ms = 102;
+    d.valid = false;
+    d.status = Status::NOT_READY;
+    assert(!ProcessIna228(adapter, d, m));
+    control.Step(102);
+    assert(control.IsOutputEnabled());
+    d.timestamp_ms = 110;
+    d.valid = true;
+    d.status = Status::OK;
+    assert(ProcessIna228(adapter, d, m) &&
+           adapter.GetEnergyStats().active_runtime_ms == 10);
+    d.timestamp_ms = 111;
+    d.valid = false;
+    d.status = status;
+    assert(ProcessIna228(adapter, d, m) && control.PushSample(m, {}));
+    control.Step(111);
+    assert(!control.IsOutputEnabled() && control.GetFaultRecord().code == code);
+  }
   std::puts("Pro INA228 integration passed");
   return 0;
 }

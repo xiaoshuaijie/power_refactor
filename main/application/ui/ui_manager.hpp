@@ -95,6 +95,7 @@ class UIManager
   void ApplyRotationIfNeeded(DisplayRotation target, bool persist_change);
   void RunBootSplash();
   bool RenderActiveFrame();
+  bool RestoreDisplay();
   bool CheckDisplay(LibXR::ErrorCode result, int y = -1);
 
   void PrepareWaveformData();

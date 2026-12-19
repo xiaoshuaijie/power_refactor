@@ -2,4 +2,4 @@ xrobot: 1.0.1
 modules:
   - xiaoshuaijie/INA226@same-or-dev
   - xiaoshuaijie/ST7789@same-or-dev
-  - xrobot-org/INA228@same-or-dev
+  - xiaoshuaijie/INA228@codex/ina228-sampling

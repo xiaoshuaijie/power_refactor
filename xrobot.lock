@@ -3,9 +3,9 @@ version: 1
 requests:
 - id: xiaoshuaijie/INA226
   ref: same-or-dev
+- id: xiaoshuaijie/INA228
+  ref: codex/ina228-sampling
 - id: xiaoshuaijie/ST7789
-  ref: same-or-dev
-- id: xrobot-org/INA228
   ref: same-or-dev
 modules:
   xiaoshuaijie/INA226:
@@ -15,6 +15,13 @@ modules:
     resolved_ref: master
     ref_kind: branch
     commit: 8a5469b2431dc2e30e2547b613dc5426d6a0e468
+  xiaoshuaijie/INA228:
+    repo: https://github.com/xiaoshuaijie/INA228.git
+    source: Modules/index.yaml
+    requested: codex/ina228-sampling
+    resolved_ref: codex/ina228-sampling
+    ref_kind: branch
+    commit: 91708dfba446ee95b22992f9a4a4c5aa840e77fe
   xiaoshuaijie/ST7789:
     repo: https://github.com/xiaoshuaijie/ST7789.git
     source: Modules/index.yaml
@@ -22,10 +29,3 @@ modules:
     resolved_ref: master
     ref_kind: branch
     commit: f9e0410c76cbac2a7fcef911e00308611aa45572
-  xrobot-org/INA228:
-    repo: https://github.com/xrobot-org/INA228.git
-    source: https://xrobot.work/xrobot-modules/index.yaml
-    requested: same-or-dev
-    resolved_ref: master
-    ref_kind: branch
-    commit: 775d0c962dc69880c1a8436525f62203fa71b23f

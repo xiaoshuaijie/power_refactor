@@ -51,6 +51,7 @@ class LibXRSettingsBackend final : public ISettingsBackend
 struct PowerMeterHardware
 {
   BoardVariant board_variant = BoardVariant::NORMAL_INA226;
+  const char* ina228_topic = nullptr;
   LibXR::GPIO* power_en = nullptr;
   bool power_en_readable = false;
   LibXR::GPIO* btn_left = nullptr;
@@ -85,10 +86,6 @@ class PowerMeterApp final : public IAppFacade
   /// @brief 注入 INA226 传感器 Topic 回调数据 / Ingest INA226 sample from Topic callback.
   void OnIna226Sample(float bus_v, float shunt_v, float current_a, uint32_t timestamp_ms,
                       bool valid);
-
-  /// @brief 注入 INA228 传感器 Topic 回调数据 / Ingest INA228 sample from Topic callback.
-  void OnIna228Sample(float bus_v, float shunt_v, float current_a, float die_temp_c,
-                      uint32_t timestamp_ms, bool valid, bool has_die_temp = true);
 
   // --- IAppFacade implementation ---
   uint32_t NowMs() const override;

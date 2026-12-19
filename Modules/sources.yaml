@@ -1,6 +1,5 @@
 # XRobot module index sources.
-# Official index plus project index for xiaoshuaijie/INA226 and xiaoshuaijie/ST7789
-# until they are merged into the official xrobot-org module index.
+# The project index also contains the INA228 fork used by the Pro board.
 sources:
   - url: https://xrobot.work/xrobot-modules/index.yaml
     priority: 0
