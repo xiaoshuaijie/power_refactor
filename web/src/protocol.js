@@ -19,6 +19,9 @@ export const FAULT_CODE_LABELS = Object.freeze({
   REMOTE_LEASE_TIMEOUT: '遥控租约超时，请检查遥控器电源和无线链路',
   REMOTE_ESTOP: '遥控急停，请排查急停原因并在本机确认',
   SELF_TEST_FAILED: '上电自检失败，请检查板型和传感器连接',
+  SENSOR_OVERFLOW: '计量数据溢出，请核对负载和传感器量程',
+  SENSOR_MEMORY: '传感器内部校验失败，请检查供电和传感器',
+  SENSOR_ID: '传感器型号不匹配，请核对板型、器件型号和 I²C 地址',
 })
 const faults = Object.keys(FAULT_CODE_LABELS)
 const num = (value, fallback = 0) => Number.isFinite(value) ? value : fallback

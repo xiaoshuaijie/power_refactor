@@ -235,18 +235,18 @@ constexpr const char* ToString(FaultCode f)
       return "SENSOR_OFFLINE";
     case FaultCode::SENSOR_STALE:
       return "SENSOR_STALE";
-    case FaultCode::SENSOR_OVERFLOW:
-      return "SENSOR_OVERFLOW";
-    case FaultCode::SENSOR_MEMORY:
-      return "SENSOR_MEMORY";
-    case FaultCode::SENSOR_ID:
-      return "SENSOR_ID";
     case FaultCode::REMOTE_LEASE_TIMEOUT:
       return "REMOTE_LEASE_TIMEOUT";
     case FaultCode::REMOTE_ESTOP:
       return "REMOTE_ESTOP";
     case FaultCode::SELF_TEST_FAILED:
       return "SELF_TEST_FAILED";
+    case FaultCode::SENSOR_OVERFLOW:
+      return "SENSOR_OVERFLOW";
+    case FaultCode::SENSOR_MEMORY:
+      return "SENSOR_MEMORY";
+    case FaultCode::SENSOR_ID:
+      return "SENSOR_ID";
     default:
       return "UNKNOWN";
   }

@@ -12,12 +12,20 @@ const old = {v: 1, request_id: 0, ok: true, board: 'normal', state: 'ON', output
 
 test('wire keys follow the firmware ToString switches in enum order', () => {
   const cpp = readFileSync(new URL('../../main/application/app_types.hpp', import.meta.url), 'utf8')
-  for (const [name, labels, count] of [['CommandResult', COMMAND_RESULT_LABELS, 12], ['FaultCode', FAULT_CODE_LABELS, 11]]) {
+  for (const [name, labels, count] of [['CommandResult', COMMAND_RESULT_LABELS, 12], ['FaultCode', FAULT_CODE_LABELS, 14]]) {
     const body = cpp.split('ToString(' + name + ' ')[1].split('default:')[0]
     const keys = [...body.matchAll(/return "([^"]+)"/g)].map(m => m[1])
     assert.equal(keys.length, count)
     assert.deepEqual(Object.keys(labels), keys)
     for (const label of Object.values(labels)) assert.match(label, /[\u4e00-\u9fff]/)
+  }
+})
+
+test('numeric and named faults preserve existing IDs and new sensor diagnostics', () => {
+  for (const [id, name] of [[8, 'REMOTE_LEASE_TIMEOUT'], [9, 'REMOTE_ESTOP'], [10, 'SELF_TEST_FAILED'],
+    [11, 'SENSOR_OVERFLOW'], [12, 'SENSOR_MEMORY'], [13, 'SENSOR_ID']]) {
+    assert.equal(normalizeTelemetry({fault_code: id}).fault, name)
+    assert.equal(normalizeTelemetry({power: {fault: name}}, 'http').faultCode, id)
   }
 })
 
