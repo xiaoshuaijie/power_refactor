@@ -37,6 +37,8 @@ export function normalizeDiagnostics(raw = {}) {
     leftClicks: num(raw.left_clicks), rightClicks: num(raw.right_clicks),
     uiStackFree: num(raw.ui_stack_free), inputStackFree: num(raw.input_stack_free),
     lowMask: num(raw.low_mask), lowSamples: Array.from({length: 4}, (_, i) => num(raw.low_samples?.[i])),
+    gpio10Command: typeof raw.gpio10_command === 'boolean' ? raw.gpio10_command : null,
+    gpio10Level: typeof raw.gpio10_level === 'boolean' ? raw.gpio10_level : null,
     rotation: raw.rotation === 270 ? 270 : 90,
   }
 }

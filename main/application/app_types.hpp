@@ -1090,6 +1090,8 @@ struct DisplayStats
   uint32_t input_stack_free = 0;
   uint32_t low_mask = 0;
   uint32_t low_samples[4] = {};
+  bool gpio10_command = false;
+  int8_t gpio10_level = -1;  // 0/1 = pad input, -1 = unavailable or switching.
 };
 
 /**

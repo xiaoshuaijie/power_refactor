@@ -197,6 +197,7 @@ export class DemoTransport {
   async getDiagnostics() {
     const uptime_ms = this.device.ts_ms
     return normalizeDiagnostics({...this.display, uptime_ms, rotation: this.settings.rotation,
+      gpio10_command: this.device.output_enabled,
       frames: Math.floor(uptime_ms / this.display.frame_ms)})
   }
   async setOutput(enabled) {

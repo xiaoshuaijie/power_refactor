@@ -57,6 +57,9 @@ alignas(size_t) uint8_t lcd_spi_tx_buf[2U * LCD_DMA_BYTES] = {};
   power_en.Write(false);
   power_en.SetConfig({LibXR::GPIO::Direction::OUTPUT_PUSH_PULL, LibXR::GPIO::Pull::DOWN});
   power_en.Write(false);
+  // Push-pull setup disables input. Re-enable only the pad's input buffer for
+  // diagnostics.
+  const bool power_en_readable = gpio_input_enable(GPIO_NUM_10) == ESP_OK;
 
   // Timebase and LibXR platform runtime.
   static LibXR::ESP32Timebase timebase;
@@ -138,6 +141,7 @@ alignas(size_t) uint8_t lcd_spi_tx_buf[2U * LCD_DMA_BYTES] = {};
       .board_variant = power_meter::BoardVariant::NORMAL_INA226,
 #endif
       .power_en = &power_en,
+      .power_en_readable = power_en_readable,
       .btn_left = &btn_left,
       .btn_mid = &btn_mid,
       .btn_right = &btn_right,

@@ -172,7 +172,8 @@ size_t FormatDiagnosticsJson(uint32_t uptime_ms, const DisplayStats& d,
       "\"frames\":%u,\"errors\":%u,\"last_error\":%d,\"failed_y\":%d,\"reset_reason\":%u,"
       "\"left_clicks\":%u,\"right_clicks\":%u,\"ui_stack_free\":%u,\"input_stack_free\":%"
       "u,"
-      "\"low_mask\":%u,\"low_samples\":[%u,%u,%u,%u],\"rotation\":%u}%s",
+      "\"low_mask\":%u,\"low_samples\":[%u,%u,%u,%u],\"rotation\":%u,"
+      "\"gpio10_command\":%s,\"gpio10_level\":%s}%s",
       static_cast<unsigned>(uptime_ms), json::Bool(d.ready),
       static_cast<unsigned>(d.mode), static_cast<unsigned>(d.page),
       json::StatusNumber(d.fps, 1).text, static_cast<unsigned>(d.frame_ms),
@@ -184,6 +185,8 @@ size_t FormatDiagnosticsJson(uint32_t uptime_ms, const DisplayStats& d,
       static_cast<unsigned>(d.low_samples[1]), static_cast<unsigned>(d.low_samples[2]),
       static_cast<unsigned>(d.low_samples[3]),
       static_cast<unsigned>(json::RotationDegrees(rotation)),
+      json::Bool(d.gpio10_command),
+      d.gpio10_level < 0 ? "null" : json::Bool(d.gpio10_level != 0),
       include_usb_envelope ? "\n" : "");
   return out.Size();
 }

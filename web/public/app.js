@@ -3315,6 +3315,8 @@ function normalizeDiagnostics(raw = {}) {
     inputStackFree: num(raw.input_stack_free),
     lowMask: num(raw.low_mask),
     lowSamples: Array.from({ length: 4 }, (_, i) => num(raw.low_samples?.[i])),
+    gpio10Command: typeof raw.gpio10_command === "boolean" ? raw.gpio10_command : null,
+    gpio10Level: typeof raw.gpio10_level === "boolean" ? raw.gpio10_level : null,
     rotation: raw.rotation === 270 ? 270 : 90
   };
 }
@@ -4404,6 +4406,7 @@ var DemoTransport = class {
       ...this.display,
       uptime_ms,
       rotation: this.settings.rotation,
+      gpio10_command: this.device.output_enabled,
       frames: Math.floor(uptime_ms / this.display.frame_ms)
     });
   }
@@ -15158,6 +15161,15 @@ var displayActions = {
   reinit: "LCD \u91CD\u521D\u59CB\u5316",
   beep: "\u8702\u9E23\u5668\u6D4B\u8BD5"
 };
+function gpio10Readings({ gpio10Command: command, gpio10Level: level }, demo = false) {
+  const comparable = !demo && command != null && level != null;
+  return {
+    gpio10Command: command == null ? "\u2014" : command ? "\u5F00\u901A ON" : "\u5173\u65AD OFF",
+    gpio10Level: demo ? "\u6F14\u793A\u65E0\u56DE\u8BFB" : level == null ? "\u4E0D\u53EF\u7528" : level ? "\u9AD8\u7535\u5E73 HIGH" : "\u4F4E\u7535\u5E73 LOW",
+    gpio10Check: comparable ? command === level ? "\u4E00\u81F4" : "\u4E0D\u4E00\u81F4" : !demo && command == null ? "\u56FA\u4EF6\u672A\u63D0\u4F9B" : "\u65E0\u6CD5\u6BD4\u5BF9",
+    mismatch: comparable && command !== level
+  };
+}
 function calibrate() {
   return `<section class="f-card">
       ${heading("eq", "\u6821\u51C6\u53C2\u6570", '<span class="pill" id="cal-dirty"></span>')}
@@ -15181,8 +15193,14 @@ function calibrate() {
         <output id="result-${key}" class="subtle">\u4F7F\u7528\u5DF2\u5199\u5165\u7684\u6821\u51C6\u53C2\u6570\u8BA1\u7B97</output>
         ${device("gain-" + key, "\u53CD\u7B97\u5E76\u586B\u5165\u589E\u76CA")}</section>`).join("")}
     </div>
-    <section class="f-card">${heading("display", "ST7789 \u672C\u673A\u5C4F\u5E55\u4E0E\u7CFB\u7EDF\u8BCA\u65AD", device("refresh-diagnostics", "\u7ACB\u5373\u5237\u65B0"))}
+    <section class="f-card">${heading("display", "IO10 \u4E0E\u7CFB\u7EDF\u8BCA\u65AD", device("refresh-diagnostics", "\u7ACB\u5373\u5237\u65B0"))}
       <p class="card-note" id="diagnostics-error" role="status" hidden></p>
+      <div class="detail-grid" id="gpio10-diagnostics">${cells({
+    gpio10Command: "IO10 \u63A7\u5236\u6307\u4EE4",
+    gpio10Level: "IO10 \u5B9E\u9645\u7535\u5E73",
+    gpio10Check: "\u6307\u4EE4\u4E0E\u7535\u5E73\u6BD4\u5BF9"
+  })}</div>
+      <p class="card-note">\u6BCF\u79D2\u56DE\u8BFB\u4E00\u6B21 IO10\u3002\u9AD8\u7535\u5E73\u8868\u793A\u4F7F\u80FD\u811A\u4E3A\u9AD8\uFF0C\u8D1F\u8F7D\u7AEF\u7535\u538B\u9700\u5355\u72EC\u786E\u8BA4\u3002</p>
       <div class="detail-grid">${cells({
     uptime: "\u8FD0\u884C\u65F6\u95F4",
     lcdReady: "LCD \u5C31\u7EEA",
@@ -15216,6 +15234,7 @@ function checkCalibration(cal) {
   return cal;
 }
 function setupCalibration(app, actions) {
+  const gpio10 = $("#gpio10-diagnostics");
   const form = editor("calibration", calFields, () => app.calibration, checkCalibration, "cal-error", "cal-dirty");
   const result = $("#zero-result"), channel = $("#zero-channel");
   let sampling;
@@ -15234,8 +15253,11 @@ function setupCalibration(app, actions) {
     const d = app.diagnostics, error = $("#diagnostics-error");
     error.hidden = !app.diagnosticsError;
     if (!error.hidden) put(error, "\u6682\u65F6\u65E0\u6CD5\u8BFB\u53D6\u8BCA\u65AD\uFF0C\u65E7\u7248\u56FA\u4EF6\u53EF\u80FD\u4E0D\u652F\u6301\u6B64\u529F\u80FD\u3002" + app.diagnosticsError);
-    if (!d || app.diagnosticsError) return {};
+    const pins = app.online && d && !app.diagnosticsError ? gpio10Readings(d, app.latest?.transportSource === "demo") : null;
+    gpio10.classList.toggle("mismatch", !!pins?.mismatch);
+    if (!pins) return {};
     return {
+      ...pins,
       uptime: formatDurationHms(d.uptimeMs),
       lcdReady: d.ready ? "\u662F" : "\u5426",
       lcdRotation: d.rotation + "\xB0",

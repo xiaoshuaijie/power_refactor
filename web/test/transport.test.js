@@ -7,7 +7,8 @@ import {DemoTransport, DEMO_SCENARIOS} from '../src/demo-sim.js'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const status = {valid: true, v_v: 24, i_a: 1, p_w: 24, state: 'ON', output_enabled: true}
-const diagnostics = {uptime_ms: 2345, mode: 1, page: 3, low_samples: [0, 1, 2, 3], rotation: 270}
+const diagnostics = {uptime_ms: 2345, mode: 1, page: 3, low_samples: [0, 1, 2, 3], rotation: 270,
+  gpio10_command: true, gpio10_level: false}
 const wifi = {enabled: true, mode: 'sta', sta_ssid: '测试', sta_pass: '12345678', ap_pass: 'abcdefgh'}
 class FakePort extends EventTarget {
   commands = []
@@ -96,6 +97,7 @@ test('serial diagnostics, Wi-Fi, pairing, display and 384-byte UTF-8 limit', asy
   await usb.connect({port})
   t.after(() => usb.disconnect())
   const diag = await usb.getDiagnostics()
+  assert.deepEqual([diag.gpio10Command, diag.gpio10Level], [true, false])
   assert.equal(diag.uptimeMs, 2345)
   assert.deepEqual(diag.lowSamples, diagnostics.low_samples)
   await usb.updateSettings({rotation: 270, wifi_mode: 'ap', ap_pass: wifi.ap_pass})
@@ -311,6 +313,7 @@ test('HTTP diagnostics, settings, Wi-Fi, remote pairing and display match firmwa
   await http.connect({baseUrl: 'meter.local', intervalMs: 0})
   t.after(() => http.disconnect())
   const diag = await http.getDiagnostics()
+  assert.deepEqual([diag.gpio10Command, diag.gpio10Level], [true, false])
   assert.deepEqual([diag.uptimeMs, diag.rotation, diag.lowSamples], [2345, 270, [0, 1, 2, 3]])
   await http.updateSettings({wifi_mode: 'sta', rotation: 90, has_ap_pass: true})
   await http.configureWifi(wifi)
@@ -406,6 +409,7 @@ test('demo diagnostics follow rotation, five pages and diagnostic mode', async t
   await demo.connect()
   demo.step()
   const initial = await demo.getDiagnostics()
+  assert.deepEqual([initial.gpio10Command, initial.gpio10Level], [true, null])
   assert.ok(initial.ready && initial.uptimeMs > 0 && initial.fps > 0)
   assert.deepEqual([initial.mode, initial.page, initial.rotation], [1, 0, 90])
   await demo.controlDisplay('rotate')

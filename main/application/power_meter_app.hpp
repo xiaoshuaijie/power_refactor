@@ -52,6 +52,7 @@ struct PowerMeterHardware
 {
   BoardVariant board_variant = BoardVariant::NORMAL_INA226;
   LibXR::GPIO* power_en = nullptr;
+  bool power_en_readable = false;
   LibXR::GPIO* btn_left = nullptr;
   LibXR::GPIO* btn_mid = nullptr;
   LibXR::GPIO* btn_right = nullptr;

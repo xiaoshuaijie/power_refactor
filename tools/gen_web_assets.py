@@ -130,7 +130,8 @@ footer{text-align:center;padding:22px}
 <button class="warn" id="forget">解除遥控配对</button></div>
 </section>
 <section>
-<h2>ST7789 诊断 <small id="rotation"></small></h2>
+<h2>系统诊断 <small id="rotation"></small></h2>
+<b id="io"></b>
 <p id="diag"></p>
 <div class="row" id="lcd">
 <button data-action="rotate">旋转 90°↔270°</button><button data-action="prev">上一页</button>
@@ -194,6 +195,9 @@ function statusView({board,power:p,meter:m,net:n,monitor}) {
   show('remote',`${n.remote_paired?'已配对':'未配对'} · ${n.remote_linked?'已连接':'未连接'} · ${n.remote_mode} · MAC ${n.remote_mac} · RSSI ${n.remote_rssi} dBm · 租约剩余 ${p.remote_lease_remaining_ms} ms`)
 }
 function diagnostics(d) {
+  const c=d.gpio10_command,l=d.gpio10_level
+  show('io','IO10 指令 '+(c==null?'—':c?'ON':'OFF')+' · 实际电平 '+(l==null?'—':l?'高':'低')+(c!=null&&l!=null&&c!==l?' · 不一致':''))
+  $('io').className=c!=null&&l!=null&&c!==l?'warn':''
   show('rotation',d.rotation+'°')
   show('diag',`页面 ${d.page} · ${d.fps} FPS · ${d.frame_ms} ms/帧 · 错误 ${d.errors} · 栈余量 UI / 输入 ${d.ui_stack_free} / ${d.input_stack_free} B`)
 }
@@ -247,7 +251,7 @@ poll('status',statusView,()=>{
   show('state','—')
 },400)
 poll('waveform',plot,()=>show('span','波形已过期'),900)
-poll('diagnostics',diagnostics,()=>show('diag','诊断读取失败'),2000)
+poll('diagnostics',diagnostics,()=>{show('io','');show('diag','诊断读取失败')},2000)
 
 let latest=0
 async function run(task) {

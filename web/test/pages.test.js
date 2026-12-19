@@ -1,7 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {boardShuntInfo, buildWifiCredentialPatch, formatDurationHms, validateProfile} from '../src/pages.js'
+import {boardShuntInfo, buildWifiCredentialPatch, formatDurationHms, gpio10Readings, validateProfile} from '../src/pages.js'
 import {splashHeader} from '../src/splash-panel.js'
+
+test('IO10 compares the commanded state with the independent pad reading', () => {
+  for (const gpio10Command of [true,false]) {
+    for (const gpio10Level of [true,false]) {
+      const d = gpio10Readings({gpio10Command,gpio10Level})
+      assert.equal(d.gpio10Command,gpio10Command ? '开通 ON' : '关断 OFF')
+      assert.equal(d.gpio10Level,gpio10Level ? '高电平 HIGH' : '低电平 LOW')
+      assert.equal(d.gpio10Check,gpio10Command === gpio10Level ? '一致' : '不一致')
+      assert.equal(d.mismatch,gpio10Command !== gpio10Level)
+    }
+  }
+  assert.equal(gpio10Readings({}).gpio10Check,'固件未提供')
+  assert.equal(gpio10Readings({gpio10Command:true,gpio10Level:null}).gpio10Level,'不可用')
+  assert.equal(gpio10Readings({gpio10Command:true},true).gpio10Level,'演示无回读')
+})
 
 test('duration floors partial seconds, carries minutes and retains hours beyond a day', () => {
   for (const ms of [0,999,-1000,NaN,Infinity,undefined]) assert.equal(formatDurationHms(ms),'00:00:00')

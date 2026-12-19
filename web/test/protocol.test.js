@@ -159,7 +159,11 @@ test('diagnostics normalize numeric firmware fields and display actions are allo
   assert.deepEqual(normalizeDiagnostics(raw), {uptimeMs: 3210, ready: true, mode: 2, page: 3, fps: 24.9,
     frameMs: 40, frames: 80, errors: 1, lastError: -2, failedY: 16, resetReason: 3,
     leftClicks: 4, rightClicks: 5, uiStackFree: 2048, inputStackFree: 1024,
-    lowMask: 6, lowSamples: [0, 1, 2, 3], rotation: 270})
+    lowMask: 6, lowSamples: [0, 1, 2, 3], rotation: 270, gpio10Command: null, gpio10Level: null})
+  for (const value of [null, undefined, 'false', 0, 1]) {
+    const d = normalizeDiagnostics({gpio10_command: value, gpio10_level: value})
+    assert.deepEqual([d.gpio10Command, d.gpio10Level], [null, null])
+  }
   const partial = normalizeDiagnostics({fps: NaN, frame_ms: Infinity, low_samples: [1, NaN]})
   assert.deepEqual(partial.lowSamples, [1, 0, 0, 0])
   assert.deepEqual([partial.ready, partial.failedY, partial.rotation], [false, -1, 90])

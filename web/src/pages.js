@@ -769,6 +769,16 @@ function setupWireless(app, actions) {
 
 const displayActions = {rotate:'屏幕旋转 90°↔270°',prev:'上一页',next:'下一页',
   diag_toggle:'切换彩条诊断',diag_off:'退出诊断',reinit:'LCD 重初始化',beep:'蜂鸣器测试'}
+export function gpio10Readings({gpio10Command: command, gpio10Level: level}, demo = false) {
+  const comparable = !demo && command != null && level != null
+  return {
+    gpio10Command: command == null ? '—' : command ? '开通 ON' : '关断 OFF',
+    gpio10Level: demo ? '演示无回读' : level == null ? '不可用' : level ? '高电平 HIGH' : '低电平 LOW',
+    gpio10Check: comparable ? (command === level ? '一致' : '不一致') :
+      !demo && command == null ? '固件未提供' : '无法比对',
+    mismatch: comparable && command !== level,
+  }
+}
 function calibrate() {
   return `<section class="f-card">
       ${heading('eq','校准参数','<span class="pill" id="cal-dirty"></span>')}
@@ -793,8 +803,12 @@ function calibrate() {
         <output id="result-${key}" class="subtle">使用已写入的校准参数计算</output>
         ${device('gain-'+key,'反算并填入增益')}</section>`).join('')}
     </div>
-    <section class="f-card">${heading('display','ST7789 本机屏幕与系统诊断',device('refresh-diagnostics','立即刷新'))}
+    <section class="f-card">${heading('display','IO10 与系统诊断',device('refresh-diagnostics','立即刷新'))}
       <p class="card-note" id="diagnostics-error" role="status" hidden></p>
+      <div class="detail-grid" id="gpio10-diagnostics">${cells({
+        gpio10Command:'IO10 控制指令',gpio10Level:'IO10 实际电平',gpio10Check:'指令与电平比对',
+      })}</div>
+      <p class="card-note">每秒回读一次 IO10。高电平表示使能脚为高，负载端电压需单独确认。</p>
       <div class="detail-grid">${cells({
         uptime:'运行时间',lcdReady:'LCD 就绪',lcdRotation:'屏幕方向',displayPage:'显示模式 / 当前页',
         fps:'帧率',frameMs:'帧耗时',frames:'总帧数',renderErrors:'渲染错误 / 错误码 / 失败行',
@@ -820,6 +834,7 @@ function checkCalibration(cal) {
   return cal
 }
 function setupCalibration(app, actions) {
+  const gpio10 = $('#gpio10-diagnostics')
   const form = editor('calibration',calFields,() => app.calibration,checkCalibration,'cal-error','cal-dirty')
   const result = $('#zero-result'), channel = $('#zero-channel')
   let sampling
@@ -838,8 +853,12 @@ function setupCalibration(app, actions) {
     const d = app.diagnostics, error = $('#diagnostics-error')
     error.hidden = !app.diagnosticsError
     if (!error.hidden) put(error,'暂时无法读取诊断，旧版固件可能不支持此功能。'+app.diagnosticsError)
-    if (!d || app.diagnosticsError) return {}
+    const pins = app.online && d && !app.diagnosticsError
+      ? gpio10Readings(d,app.latest?.transportSource === 'demo') : null
+    gpio10.classList.toggle('mismatch', !!pins?.mismatch)
+    if (!pins) return {}
     return {
+      ...pins,
       uptime:formatDurationHms(d.uptimeMs),lcdReady:d.ready?'是':'否',lcdRotation:d.rotation+'°',
       displayPage:d.mode+' / '+d.page,fps:d.fps+' FPS',frameMs:d.frameMs+' ms',frames:d.frames,
       renderErrors:`${d.errors} / ${d.lastError} / ${d.failedY}`,resetReason:d.resetReason,

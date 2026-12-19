@@ -425,6 +425,20 @@ DisplayStats PowerMeterApp::GetDisplayStats() const
   }
   d.ui_stack_free = uxTaskGetStackHighWaterMark(xTaskGetHandle("ui_manager"));
   d.input_stack_free = uxTaskGetStackHighWaterMark(xTaskGetHandle("input_buzz"));
+  // Sample only on diagnostic requests. Discard a read spanning an output transition.
+  const auto before = power_control_.GetSnapshot();
+  d.gpio10_command = before.output_enabled;
+  if (hw_.power_en && hw_.power_en_readable)
+  {
+    const bool level = hw_.power_en->Read();
+    const auto after = power_control_.GetSnapshot();
+    d.gpio10_command = after.output_enabled;
+    if (before.output_enabled == after.output_enabled &&
+        before.enable_epoch == after.enable_epoch)
+    {
+      d.gpio10_level = level ? 1 : 0;
+    }
+  }
   return d;
 }
 

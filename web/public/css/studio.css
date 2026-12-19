@@ -284,6 +284,8 @@ option { background: var(--bg-page); color: var(--text-1); }
   padding: 6px; border-radius: var(--radius-md);
 }
 .detail-grid { grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); }
+#gpio10-diagnostics.mismatch [data-read="gpio10Check"] { color: var(--coral); }
+#gpio10-diagnostics + .card-note { margin: 8px 0 16px; }
 :is(.hw-strip,.detail-grid) > div {
   min-width: 0; padding: 9px 12px; border-radius: var(--radius-sm); background: var(--inset);
   overflow-wrap: anywhere;

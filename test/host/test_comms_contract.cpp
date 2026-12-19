@@ -259,6 +259,8 @@ void TestDiagnostics()
 {
   DisplayStats d{true, 2, 3, 25.5f, 40, 81, 1,  -2,
                  32,   5, 6, 7,     8,  9,  10, {11, 12, 13, 14}};
+  d.gpio10_command = true;
+  d.gpio10_level = 0;
   char out[3072] = {};
   for (bool usb : {true, false})
   {
@@ -273,14 +275,25 @@ void TestDiagnostics()
         usb ? "{\"v\":1,\"request_id\":77,\"ok\":true," : "{\"version\":1,";
     EXPECT_EQ(std::strncmp(out, header, std::strlen(header)), 0);
     EXPECT_EQ(out[std::strlen(out) - 1], usb ? '\n' : '}');
-    CheckFields(
-        out, nullptr,
-        {"uptime_ms", "ready", "mode", "page", "fps", "frame_ms", "frames", "errors",
-         "last_error", "failed_y", "reset_reason", "left_clicks", "right_clicks",
-         "ui_stack_free", "input_stack_free", "low_mask", "low_samples", "rotation"});
+    CheckFields(out, nullptr, {"uptime_ms",      "ready",         "mode",
+                               "page",           "fps",           "frame_ms",
+                               "frames",         "errors",        "last_error",
+                               "failed_y",       "reset_reason",  "left_clicks",
+                               "right_clicks",   "ui_stack_free", "input_stack_free",
+                               "low_mask",       "low_samples",   "rotation",
+                               "gpio10_command", "gpio10_level"});
+    EXPECT_TRUE(std::strstr(out, "\"gpio10_command\":true,\"gpio10_level\":false"));
     EXPECT_TRUE(std::strstr(out, "\"low_samples\":[11,12,13,14],\"rotation\":270"));
     EXPECT_TRUE(std::strstr(out, "\"last_error\":-2"));
     EXPECT_FALSE(std::strstr(out, "pass"));
+    auto off = d;
+    off.gpio10_command = false;
+    off.gpio10_level = 1;
+    FormatDiagnosticsJson(50, off, DisplayRotation::DEG_90, 0, usb, out, sizeof(out));
+    EXPECT_TRUE(std::strstr(out, "\"gpio10_command\":false,\"gpio10_level\":true"));
+    off.gpio10_level = -1;
+    FormatDiagnosticsJson(50, off, DisplayRotation::DEG_90, 0, usb, out, sizeof(out));
+    EXPECT_TRUE(std::strstr(out, "\"gpio10_level\":null"));
   }
 }
 
